@@ -56,6 +56,7 @@ list(APPEND GAME_HEADER
      Classes/AppDelegate.h
      Classes/HelloWorldScene.h
      Classes/MapMenuScene.h
+     Classes/Character.h
      )
 
 if(ANDROID)

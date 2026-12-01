@@ -36,11 +36,7 @@ bool MapMenuScene::init()
     this -> addChild(background,0);
 
     //标题
-    auto title = Label::createWithTTF(
-    "地图目录",
-    "/System/Library/Fonts/STHeiti Medium.ttc",
-    28
-);
+    auto title = Label::createWithTTF("Map Directory", "Arial", 28);
 
      title->setPosition(Vec2(
         origin.x + visibleSize.width / 2,
