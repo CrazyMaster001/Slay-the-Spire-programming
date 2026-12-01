@@ -1,0 +1,32 @@
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 本机构建产物
+/build/
+/cmake-build-*/
+/bin/
+/out/
+Debug.win32/
+Release.win32/
+DerivedData/
+
+# IDE 个人配置
+.vscode/
+.vs/
+*.user
+*.suo
+xcuserdata/
+*.xcuserstate
+
+# 当前预设包含本机 Anaconda 绝对路径
+/CMakePresets.json
+/CMakeUserPresets.json
+
+# Android 本机配置及缓存
+.gradle/
+.cxx/
+.externalNativeBuild/
+/proj.android/local.properties
+/proj.android/build/
+/proj.android/app/build/
