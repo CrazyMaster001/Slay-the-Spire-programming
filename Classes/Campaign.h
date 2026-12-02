@@ -24,9 +24,9 @@ struct Campaign {
         if(!available(floor,col))return false;
         lane=col;current=node(floor,col);active=true;return true;
     }
-    bool rest(){
+    bool rest(int maxHp=60){
         if(!active||current!=Rest||hp<=0)return false;
-        hp=std::min(60,hp+20);active=false;++floor;return true;
+        hp=std::min(maxHp,hp+20);active=false;++floor;return true;
     }
     bool completeBattle(bool won){
         if(!active||current==Rest||hp<=0||!won)return false;

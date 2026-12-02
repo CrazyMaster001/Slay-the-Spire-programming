@@ -10,6 +10,7 @@ class TowerScene : public Layer, private RunState {
     bool home=true,hasSaved=false,saveFailed=false,foundSaveFile=false;
     RunState saved;
     bool pending=false;
+    bool choosingRole=false;
     struct Feedback {std::string label;Vec2 position;Color3B color;};
     std::vector<Feedback> feedback;
     std::string message=u8"\u70b9\u51fb\u624b\u724c\u51fa\u724c\uff0c\u7136\u540e\u7ed3\u675f\u56de\u5408\u3002";
@@ -43,10 +44,21 @@ class TowerScene : public Layer, private RunState {
         if(saveFailed){--revision;return;}
         saved=static_cast<RunState&>(*this);hasSaved=true;
     }
-    void newRun(){
-        if(pending)return;
+    void showRoleSelection() {
+        if (pending) return;
+        choosingRole = true;
+        pending = true;
+        scheduleOnce([this](float) { pending = false; render(); }, 0, "refresh");
+    }
+    void newRun(TowerRole selected){
+        if(pending || !choosingRole)return;
         auto nextRevision=hasSaved?saved.revision:revision;
-        static_cast<RunState&>(*this)=RunState();revision=nextRevision;home=false;refresh();
+        static_cast<RunState&>(*this)=RunState();
+        revision=nextRevision;
+        chooseRole(selected);
+        choosingRole=false;
+        home=false;
+        refresh();
     }
     void refresh(){persist();pending=true;scheduleOnce([this](float){
         render();bool animated=!feedback.empty();
@@ -68,9 +80,8 @@ class TowerScene : public Layer, private RunState {
     void enterNode(int col){
         if(pending||!campaign.enter(col))return;
         if(campaign.current==Campaign::Rest){view=Camp;refresh();return;}
-        hp=campaign.hp;enemy=campaign.enemyHp();turn=0;block=0;enemyBlock=0;enemyStrength=0;
-        drawPile={0,0,0,0,0,1,1,1,1,1};discard.clear();hand.clear();
-        std::shuffle(drawPile.begin(),drawPile.end(),rng);startTurn();
+        beginFight();
+        startTurn();
         message=u8"\u70b9\u51fb\u624b\u724c\u51fa\u724c\uff0c\u7136\u540e\u7ed3\u675f\u56de\u5408\u3002";view=Fight;refresh();
     }
     const char* nodeName(Campaign::Node n){
@@ -78,7 +89,7 @@ class TowerScene : public Layer, private RunState {
     }
     void renderMap(){
         text(u8"\u7070\u70ec\u4e4b\u5854 \u00b7 \u722c\u5854\u8def\u7ebf",34,{550,650},{235,204,143});
-        text(u8"\u751f\u547d "+std::to_string(campaign.hp)+u8" / 60     \u5df2\u83b7\u80dc "+std::to_string(campaign.victories)+u8" \u573a",22,{550,602});
+        text(u8"\u751f\u547d "+std::to_string(campaign.hp)+" / "+std::to_string(loadout().maxHp)+u8"     \u5df2\u83b7\u80dc "+std::to_string(campaign.victories)+u8" \u573a",22,{550,602});
         auto lines=DrawNode::create();addChild(lines);
         for(int r=0;r<4;++r)for(int a=0;a<3;++a)for(int b=0;b<3;++b){
             if(std::abs(a-b)<=1&&(r!=3||b==1))
@@ -96,7 +107,7 @@ class TowerScene : public Layer, private RunState {
         text(u8"\u9009\u62e9\u91d1\u8272\u8282\u70b9\u524d\u8fdb \u00b7 \u76f8\u90bb\u8def\u7ebf\u53ef\u5207\u6362 \u00b7 \u751f\u547d\u5728\u6218\u6597\u95f4\u4fdd\u7559",20,{550,55},{184,195,211});
     }
     void startTurn(){
-        ++turn;energy=3;block=0;
+        beginPlayerTurn();
         intent=planEnemy(campaign.current,turn,enemy<=campaign.enemyHp()/2,enemyStrength);
         for(int i=0;i<5;++i){
             if(drawPile.empty()){drawPile.swap(discard);std::shuffle(drawPile.begin(),drawPile.end(),rng);}
@@ -105,17 +116,38 @@ class TowerScene : public Layer, private RunState {
     }
     void play(int i){
         if(pending||view!=Fight||hp<=0||enemy<=0||i<0||i>=(int)hand.size())return;
-        if(energy==0){message=u8"\u80fd\u91cf\u4e0d\u8db3\uff0c\u8bf7\u7ed3\u675f\u56de\u5408\u3002";refresh();return;}
-        int card=hand.at(i);--energy;
-        if(card==0){int absorbed=std::min(enemyBlock,6);int loss=hitEnemy(6);message=u8"\u6253\u51fb\uff1a\u9020\u6210 "+std::to_string(loss)+u8" \u70b9\u4f24\u5bb3\uff0c\u683c\u6321\u62b5\u6d88 "+std::to_string(absorbed)+u8" \u70b9\u3002";
-            feedback.push_back({loss?"-"+std::to_string(loss):u8"\u683c\u6321",{865,550},{255,150,130}});}
-        else{block+=5;message=u8"\u4f60\u4f7f\u7528\u9632\u5fa1\uff0c\u83b7\u5f97 5 \u70b9\u683c\u6321\u3002";feedback.push_back({u8"\u683c\u6321 +5",{230,550},{120,210,255}});}
-        discard.push_back(card);hand.erase(hand.begin()+i);
+        const int cardIndex = hand[i];
+        const auto& card = loadout().cards[cardIndex];
+        if (energy < card.energyCost) {
+            message = u8"能量不足";
+            refresh();
+            return;
+        }
+        const auto result = applyPlayerCard(card);
+        message = u8"使用" + card.name;
+        if (card.damage) {
+            message += u8" · 伤害 " + std::to_string(result.hpLost);
+            if (result.blockLost) message += u8" · 抵挡 " + std::to_string(result.blockLost);
+            if (result.poisonConsumed) message += u8" · 毒伤加成 +" + std::to_string(result.bonusDamage);
+            feedback.push_back({result.hpLost ? "-" + std::to_string(result.hpLost) : u8"格挡",
+                                {865,550},{255,150,130}});
+        }
+        if (card.block) feedback.push_back({u8"格挡 +" + std::to_string(card.block),{230,550},{120,210,255}});
+        if (card.poison) feedback.push_back({u8"中毒 +" + std::to_string(card.poison),{865,550},{155,220,140}});
+        discard.push_back(cardIndex);
+        hand.erase(hand.begin()+i);
         if(enemy==0)message=u8"\u6218\u6597\u80dc\u5229\uff01\u4f60\u51fb\u8d25\u4e86\u5b88\u5854\u8005\u3002";
         refresh();
     }
     void endTurn(){
         if(pending||view!=Fight||hp<=0||enemy<=0)return;
+        const int poisonDamage = resolveEnemyPoison();
+        if (poisonDamage) feedback.push_back({u8"毒伤 -" + std::to_string(poisonDamage),{865,550},{155,220,140}});
+        if (!enemy) {
+            message = u8"中毒伤害击败了敌人";
+            refresh();
+            return;
+        }
         auto action=intent;auto description=intentText();int damage=resolveEnemy();
         discard.insert(discard.end(),hand.begin(),hand.end());hand.clear();
         message=u8"\u654c\u4eba"+description+u8"\uff1b\u4f60\u53d7\u5230 "+std::to_string(damage)+u8" \u70b9\u4f24\u5bb3\u3002";
@@ -127,6 +159,24 @@ class TowerScene : public Layer, private RunState {
     void render(){
         removeAllChildren();
         panel({0,0},{1100,700},{18,23,36,255});
+        if (choosingRole) {
+            text(u8"选择角色", 36, {550,530}, {235,204,143});
+            for (auto option : {TowerRole::Guardian, TowerRole::Alchemist}) {
+                const float x = option==TowerRole::Guardian ? 330.0f : 770.0f;
+                panel({x-185,250}, {370,180}, {37,46,61,255});
+                button(towerRoleName(option), {x,382}, [this,option] { newRun(option); });
+                text(u8"生命 " + std::to_string(towerLoadout(option).maxHp), 21, {x,330});
+                text(option==TowerRole::Guardian ? u8"回合开始时保留部分格挡" : u8"叠加中毒，攻击时可消耗毒层",
+                     18, {x,285}, {184,195,211});
+            }
+            button(u8"取消", {550,150}, [this] {
+                if (pending) return;
+                choosingRole = false;
+                pending = true;
+                scheduleOnce([this](float) { pending = false; render(); }, 0, "refresh");
+            });
+            return;
+        }
         if(home){
             text(u8"\u7070\u70ec\u4e4b\u5854",46,{550,510},{235,204,143});
             text(u8"\u8def\u7ebf\u4e0e\u6218\u6597\u8fdb\u5ea6\u4f1a\u5728\u6bcf\u6b21\u64cd\u4f5c\u540e\u81ea\u52a8\u4fdd\u5b58\u3002",23,{550,420});
@@ -136,55 +186,62 @@ class TowerScene : public Layer, private RunState {
                     if(pending)return;static_cast<RunState&>(*this)=saved;home=false;
                     message=u8"\u5df2\u6062\u590d\u4e0a\u6b21\u7684\u6218\u6597\u4e0e\u8def\u7ebf\u72b6\u6001\u3002";refresh();
                 });
-                text(u8"\u7b2c "+std::to_string(std::min(5,saved.campaign.floor+1))+u8" \u5c42 \u00b7 \u751f\u547d "+std::to_string(saved.campaign.hp)+" / 60",21,{550,365});
+                text(std::string(towerRoleName(saved.role))+u8" · 第 "+std::to_string(std::min(5,saved.campaign.floor+1))+u8" 层 · 生命 "+
+                     std::to_string(saved.campaign.hp)+" / "+std::to_string(saved.loadout().maxHp),21,{550,365});
             }
-            button(hasSaved?u8"\u91cd\u65b0\u5f00\u59cb\uff08\u8986\u76d6\u65e7\u8fdb\u5ea6\uff09":u8"\u5f00\u59cb\u5192\u9669",{550,235},[this]{newRun();});return;
+            button(hasSaved?u8"\u91cd\u65b0\u5f00\u59cb\uff08\u8986\u76d6\u65e7\u8fdb\u5ea6\uff09":u8"\u5f00\u59cb\u5192\u9669",{550,235},[this]{showRoleSelection();});return;
         }
         text(saveFailed?u8"\u4fdd\u5b58\u5931\u8d25\uff0c\u8bf7\u52ff\u9000\u51fa":u8"\u8fdb\u5ea6\u5df2\u81ea\u52a8\u4fdd\u5b58",16,{125,685},saveFailed?Color3B(255,120,110):Color3B(150,180,160));
         button(u8"\u8fd4\u56de\u9996\u9875",{970,685},[this]{if(!pending){persist();if(!saveFailed)home=true;refresh();}});
         if(view==Map){renderMap();return;}
         if(view==Camp){
             text(u8"\u8425\u706b \u00b7 \u4f11\u606f",36,{550,510},{235,204,143});
-            text(u8"\u5f53\u524d\u751f\u547d "+std::to_string(campaign.hp)+" / 60",27,{550,400});
+            text(u8"\u5f53\u524d\u751f\u547d "+std::to_string(campaign.hp)+" / "+std::to_string(loadout().maxHp),27,{550,400});
             text(u8"\u4f11\u606f\u6062\u590d 20 \u70b9\u751f\u547d\uff0c\u6bcf\u5904\u8425\u706b\u53ea\u80fd\u4f7f\u7528\u4e00\u6b21\u3002",23,{550,340});
-            button(u8"\u4f11\u606f\u5e76\u7ee7\u7eed\u722c\u5854",{550,230},[this]{if(!pending&&campaign.rest()){view=Map;refresh();}});return;
+            button(u8"\u4f11\u606f\u5e76\u7ee7\u7eed\u722c\u5854",{550,230},[this]{if(!pending&&campaign.rest(loadout().maxHp)){view=Map;refresh();}});return;
         }
         if(view==Result){
             text(u8"\u767b\u9876\u6210\u529f\uff01",44,{550,440},{235,204,143});
             text(u8"\u4f60\u51fb\u8d25\u4e86\u7070\u70ec\u5b88\u536b\uff0c\u5b8c\u6210\u672c\u6b21\u722c\u5854\u3002",26,{550,350});
-            button(u8"\u5f00\u59cb\u65b0\u7684\u6311\u6218",{550,230},[this]{newRun();});return;
+            button(u8"\u5f00\u59cb\u65b0\u7684\u6311\u6218",{550,230},[this]{showRoleSelection();});return;
         }
         panel({0,300},{1100,2},{89,101,125,255});
         text(u8"\u7070\u70ec\u4e4b\u5854",36,{155,650},{235,204,143});
         text(u8"\u7b2c "+std::to_string(campaign.floor+1)+u8" \u5c42 \u00b7 "+nodeName(campaign.current),20,{850,650},{164,175,195});
         panel({140,360},{180,200},{40,78,100,255})->setTag(10);
         panel({775,360},{180,200},{105,46,58,255})->setTag(11);
-        panel({140,565},{180,8},{60,60,70,255});panel({140,565},{180.0f*hp/60,8},{90,185,140,255});
+        panel({140,565},{180,8},{60,60,70,255});panel({140,565},{180.0f*hp/loadout().maxHp,8},{90,185,140,255});
         panel({775,565},{180,8},{60,60,70,255});panel({775,565},{180.0f*enemy/campaign.enemyHp(),8},{210,95,95,255});
-        text(u8"\u65c5\u8005",32,{230,490});text(campaign.current==Campaign::Boss?u8"\u7070\u70ec\u5b88\u536b":campaign.current==Campaign::Elite?u8"\u7cbe\u82f1\u5b88\u536b":u8"\u5b88\u5854\u8005",32,{865,490});
-        text(u8"\u751f\u547d "+std::to_string(hp)+" / 60",24,{230,430});
+        text(towerRoleName(role),32,{230,490});text(campaign.current==Campaign::Boss?u8"\u7070\u70ec\u5b88\u536b":campaign.current==Campaign::Elite?u8"\u7cbe\u82f1\u5b88\u536b":u8"\u5b88\u5854\u8005",32,{865,490});
+        text(u8"\u751f\u547d "+std::to_string(hp)+" / "+std::to_string(loadout().maxHp),24,{230,430});
         text(u8"\u683c\u6321 "+std::to_string(block),22,{230,390},{122,204,240});
         text(u8"\u751f\u547d "+std::to_string(enemy)+" / "+std::to_string(campaign.enemyHp()),24,{865,450});
-        text(u8"\u683c\u6321 "+std::to_string(enemyBlock)+u8" \u00b7 \u529b\u91cf "+std::to_string(enemyStrength),18,{865,415},{155,200,240});
+        text(u8"格挡 "+std::to_string(enemyBlock)+u8" · 力量 "+std::to_string(enemyStrength)+u8" · 毒 "+std::to_string(enemyPoison),18,{865,415},{155,200,240});
         text(enemy>0?u8"\u610f\u56fe\uff1a"+intentText():u8"\u5df2\u51fb\u8d25",20,{865,375},{255,190,150});
         text(message,22,{550,330},{235,204,143});
-        text(u8"\u80fd\u91cf "+std::to_string(energy)+" / 3",24,{100,270},{130,216,242});
+        text(u8"\u80fd\u91cf "+std::to_string(energy)+" / "+std::to_string(loadout().maxEnergy),24,{100,270},{130,216,242});
         text(u8"\u56de\u5408 "+std::to_string(turn),21,{550,590},{164,175,195});
         text(u8"\u62bd\u724c\u5806 "+std::to_string(drawPile.size())+u8"   \u5f03\u724c\u5806 "+std::to_string(discard.size()),19,{870,270});
         if(hp>0&&enemy>0){
             float left=550-((int)hand.size()-1)*97.0f;
             for(int i=0;i<(int)hand.size();++i){
-                float x=left+i*194.0f;bool attack=hand[i]==0;
-                panel({x-85,80},{170,160},attack?Color4B(112,51,56,255):Color4B(40,79,107,255));
-                button(attack?u8"\u6253\u51fb  \u00b7  1\n\n\u9020\u6210 6 \u70b9\u4f24\u5bb3":u8"\u9632\u5fa1  \u00b7  1\n\n\u83b7\u5f97 5 \u70b9\u683c\u6321",{x,166},[this,i]{play(i);});
+                const float x = left+i*194.0f;
+                const auto& card = loadout().cards[hand[i]];
+                const auto color = card.damage ? Color4B(112,51,56,255) : card.block ? Color4B(40,79,107,255) : Color4B(48,79,48,255);
+                panel({x-85,80},{170,160},color);
+                auto title = card.name + u8" · " + std::to_string(card.energyCost);
+                if (card.damage) title += u8"\n伤害 " + std::to_string(card.damage);
+                if (card.block) title += u8"\n格挡 " + std::to_string(card.block);
+                if (card.poison) title += u8"\n中毒 " + std::to_string(card.poison);
+                button(title,{x,166},[this,i]{play(i);});
             }
             button(u8"\u7ed3\u675f\u56de\u5408  \u2192",{940,40},[this]{endTurn();});
         }else if(enemy==0)button(u8"\u7ee7\u7eed\u722c\u5854  \u2192",{550,170},[this]{
             if(pending)return;campaign.hp=hp;
             if(campaign.completeBattle(true)){view=campaign.complete?Result:Map;refresh();}
         });
-        else button(u8"\u91cd\u65b0\u6311\u6218",{550,170},[this]{newRun();});
-        text(u8"\u6bcf\u56de\u5408\u62bd 5 \u5f20\u724c\uff0c\u6062\u590d 3 \u70b9\u80fd\u91cf\uff1b\u683c\u6321\u5728\u4e0b\u56de\u5408\u6e05\u7a7a\u3002",18,{480,40},{164,175,195});
+        else button(u8"\u91cd\u65b0\u6311\u6218",{550,170},[this]{showRoleSelection();});
+        text(u8"每回合抽 5 张牌，恢复能量。",18,{480,40},{164,175,195});
     }
 public:
     CREATE_FUNC(TowerScene);
