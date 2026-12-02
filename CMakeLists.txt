@@ -51,12 +51,14 @@ list(APPEND GAME_SOURCE
      Classes/AppDelegate.cpp
      Classes/HelloWorldScene.cpp
      Classes/MapMenuScene.cpp
+     Classes/Relic.cpp
      )
 list(APPEND GAME_HEADER
      Classes/AppDelegate.h
      Classes/HelloWorldScene.h
      Classes/MapMenuScene.h
      Classes/Character.h
+     Classes/Relic.cpp
      )
 
 if(ANDROID)
