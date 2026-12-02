@@ -1,0 +1,209 @@
+#include "MapMenuScene.h"
+#include <algorithm>
+#include <random>
+#include <vector>
+#include "Campaign.h"
+#include "RunState.h"
+USING_NS_CC;
+
+class TowerScene : public Layer, private RunState {
+    bool home=true,hasSaved=false,saveFailed=false,foundSaveFile=false;
+    RunState saved;
+    bool pending=false;
+    struct Feedback {std::string label;Vec2 position;Color3B color;};
+    std::vector<Feedback> feedback;
+    std::string message=u8"\u70b9\u51fb\u624b\u724c\u51fa\u724c\uff0c\u7136\u540e\u7ed3\u675f\u56de\u5408\u3002";
+    Label* text(const std::string& s,float size,Vec2 p,Color3B c=Color3B::WHITE){
+        auto l=Label::createWithSystemFont(s,"Microsoft YaHei",size);
+        l->setPosition(p); l->setColor(c); addChild(l,2); return l;
+    }
+    LayerColor* panel(Vec2 p,Size s,Color4B c){auto n=LayerColor::create(c,s.width,s.height);n->setPosition(p);addChild(n);return n;}
+    void button(const std::string& s,Vec2 p,const std::function<void()>& fn){
+        auto l=Label::createWithSystemFont(s,"Microsoft YaHei",23);
+        auto item=MenuItemLabel::create(l,[fn](Ref*){fn();});
+        auto menu=Menu::create(item,nullptr);menu->setPosition(p);addChild(menu,3);
+    }
+    std::string savePath(int slot){return FileUtils::getInstance()->getWritablePath()+"cardtower-run-"+std::to_string(slot)+".dat";}
+    void load(){
+        for(int i=0;i<2;++i){
+            auto f=FileUtils::getInstance();if(!f->isFileExist(savePath(i)))continue;
+            foundSaveFile=true;
+            RunState candidate;
+            if(RunState::decode(f->getStringFromFile(savePath(i)),candidate)&&(!hasSaved||candidate.revision>saved.revision)){
+                saved=candidate;hasSaved=true;
+            }
+        }
+    }
+    void persist(){
+        if(home)return;
+        ++revision;auto data=encode();auto path=savePath(int(revision%2));RunState verified;
+        auto f=FileUtils::getInstance();
+        saveFailed=!valid()||!f->writeStringToFile(data,path)||
+            !RunState::decode(f->getStringFromFile(path),verified)||verified.encode()!=data;
+        if(saveFailed){--revision;return;}
+        saved=static_cast<RunState&>(*this);hasSaved=true;
+    }
+    void newRun(){
+        if(pending)return;
+        auto nextRevision=hasSaved?saved.revision:revision;
+        static_cast<RunState&>(*this)=RunState();revision=nextRevision;home=false;refresh();
+    }
+    void refresh(){persist();pending=true;scheduleOnce([this](float){
+        render();bool animated=!feedback.empty();
+        for(const auto& effect:feedback){
+            auto label=text(effect.label,27,effect.position,effect.color);label->setLocalZOrder(8);
+            label->runAction(Sequence::create(Spawn::create(MoveBy::create(.65f,{0,45}),FadeOut::create(.65f),nullptr),RemoveSelf::create(),nullptr));
+            auto target=getChildByTag(effect.position.x<550?10:11);
+            if(target)target->runAction(Sequence::create(ScaleTo::create(.08f,1.04f),ScaleTo::create(.12f,1),nullptr));
+        }
+        feedback.clear();
+        if(animated)scheduleOnce([this](float){pending=false;},.22f,"unlock");else pending=false;
+    },0,"refresh");}
+    std::string intentText()const{
+        if(intent.hits)return u8"\u653b\u51fb "+std::to_string(intent.damage)+(intent.hits>1?u8" \u00d7 "+std::to_string(intent.hits):"");
+        std::string s=intent.guard?u8"\u683c\u6321 +"+std::to_string(intent.guard):"";
+        if(intent.strengthGain)s+=(s.empty()?"":" / ")+std::string(u8"\u529b\u91cf +")+std::to_string(intent.strengthGain);
+        return s;
+    }
+    void enterNode(int col){
+        if(pending||!campaign.enter(col))return;
+        if(campaign.current==Campaign::Rest){view=Camp;refresh();return;}
+        hp=campaign.hp;enemy=campaign.enemyHp();turn=0;block=0;enemyBlock=0;enemyStrength=0;
+        drawPile={0,0,0,0,0,1,1,1,1,1};discard.clear();hand.clear();
+        std::shuffle(drawPile.begin(),drawPile.end(),rng);startTurn();
+        message=u8"\u70b9\u51fb\u624b\u724c\u51fa\u724c\uff0c\u7136\u540e\u7ed3\u675f\u56de\u5408\u3002";view=Fight;refresh();
+    }
+    const char* nodeName(Campaign::Node n){
+        return n==Campaign::Boss?u8"\u9996\u9886":n==Campaign::Elite?u8"\u7cbe\u82f1":n==Campaign::Rest?u8"\u8425\u706b":u8"\u6218\u6597";
+    }
+    void renderMap(){
+        text(u8"\u7070\u70ec\u4e4b\u5854 \u00b7 \u722c\u5854\u8def\u7ebf",34,{550,650},{235,204,143});
+        text(u8"\u751f\u547d "+std::to_string(campaign.hp)+u8" / 60     \u5df2\u83b7\u80dc "+std::to_string(campaign.victories)+u8" \u573a",22,{550,602});
+        auto lines=DrawNode::create();addChild(lines);
+        for(int r=0;r<4;++r)for(int a=0;a<3;++a)for(int b=0;b<3;++b){
+            if(std::abs(a-b)<=1&&(r!=3||b==1))
+                lines->drawLine({300.0f+a*250,130.0f+r*95},{300.0f+b*250,225.0f+r*95},Color4F(.23f,.28f,.35f,1));
+        }
+        for(int r=0;r<5;++r)for(int col=0;col<3;++col){
+            if(r==4&&col!=1)continue;
+            float x=300.0f+col*250,y=130.0f+r*95;bool enabled=campaign.available(r,col);
+            panel({x-72,y-28},{144,56},enabled?Color4B(112,86,43,255):Color4B(37,46,61,255));
+            std::string title=nodeName(campaign.node(r,col));
+            if(r<campaign.floor)title=u8"\u5df2\u901a\u8fc7\u5c42";
+            if(enabled)button(title,{x,y},[this,col]{enterNode(col);});
+            else text(title,21,{x,y},{128,140,158});
+        }
+        text(u8"\u9009\u62e9\u91d1\u8272\u8282\u70b9\u524d\u8fdb \u00b7 \u76f8\u90bb\u8def\u7ebf\u53ef\u5207\u6362 \u00b7 \u751f\u547d\u5728\u6218\u6597\u95f4\u4fdd\u7559",20,{550,55},{184,195,211});
+    }
+    void startTurn(){
+        ++turn;energy=3;block=0;
+        intent=planEnemy(campaign.current,turn,enemy<=campaign.enemyHp()/2,enemyStrength);
+        for(int i=0;i<5;++i){
+            if(drawPile.empty()){drawPile.swap(discard);std::shuffle(drawPile.begin(),drawPile.end(),rng);}
+            if(drawPile.empty())break;hand.push_back(drawPile.back());drawPile.pop_back();
+        }
+    }
+    void play(int i){
+        if(pending||view!=Fight||hp<=0||enemy<=0||i<0||i>=(int)hand.size())return;
+        if(energy==0){message=u8"\u80fd\u91cf\u4e0d\u8db3\uff0c\u8bf7\u7ed3\u675f\u56de\u5408\u3002";refresh();return;}
+        int card=hand.at(i);--energy;
+        if(card==0){int absorbed=std::min(enemyBlock,6);int loss=hitEnemy(6);message=u8"\u6253\u51fb\uff1a\u9020\u6210 "+std::to_string(loss)+u8" \u70b9\u4f24\u5bb3\uff0c\u683c\u6321\u62b5\u6d88 "+std::to_string(absorbed)+u8" \u70b9\u3002";
+            feedback.push_back({loss?"-"+std::to_string(loss):u8"\u683c\u6321",{865,550},{255,150,130}});}
+        else{block+=5;message=u8"\u4f60\u4f7f\u7528\u9632\u5fa1\uff0c\u83b7\u5f97 5 \u70b9\u683c\u6321\u3002";feedback.push_back({u8"\u683c\u6321 +5",{230,550},{120,210,255}});}
+        discard.push_back(card);hand.erase(hand.begin()+i);
+        if(enemy==0)message=u8"\u6218\u6597\u80dc\u5229\uff01\u4f60\u51fb\u8d25\u4e86\u5b88\u5854\u8005\u3002";
+        refresh();
+    }
+    void endTurn(){
+        if(pending||view!=Fight||hp<=0||enemy<=0)return;
+        auto action=intent;auto description=intentText();int damage=resolveEnemy();
+        discard.insert(discard.end(),hand.begin(),hand.end());hand.clear();
+        message=u8"\u654c\u4eba"+description+u8"\uff1b\u4f60\u53d7\u5230 "+std::to_string(damage)+u8" \u70b9\u4f24\u5bb3\u3002";
+        if(action.hits)feedback.push_back({damage?"-"+std::to_string(damage):u8"\u5168\u90e8\u683c\u6321",{230,550},damage?Color3B(255,140,120):Color3B(120,210,255)});
+        else feedback.push_back({description,{865,550},{240,210,140}});
+        if(hp==0)message=u8"\u6311\u6218\u5931\u8d25\u3002\u518d\u8bd5\u4e00\u6b21\uff0c\u5408\u7406\u4f7f\u7528\u9632\u5fa1\u724c\u3002";
+        else startTurn();refresh();
+    }
+    void render(){
+        removeAllChildren();
+        panel({0,0},{1100,700},{18,23,36,255});
+        if(home){
+            text(u8"\u7070\u70ec\u4e4b\u5854",46,{550,510},{235,204,143});
+            text(u8"\u8def\u7ebf\u4e0e\u6218\u6597\u8fdb\u5ea6\u4f1a\u5728\u6bcf\u6b21\u64cd\u4f5c\u540e\u81ea\u52a8\u4fdd\u5b58\u3002",23,{550,420});
+            if(foundSaveFile&&!hasSaved)text(u8"\u65e7\u5b58\u6863\u65e0\u6cd5\u8bfb\u53d6\uff0c\u8bf7\u5f00\u59cb\u65b0\u7684\u5192\u9669\u3002",20,{550,365},{255,160,130});
+            if(hasSaved){
+                button(u8"\u7ee7\u7eed\u6e38\u620f",{550,320},[this]{
+                    if(pending)return;static_cast<RunState&>(*this)=saved;home=false;
+                    message=u8"\u5df2\u6062\u590d\u4e0a\u6b21\u7684\u6218\u6597\u4e0e\u8def\u7ebf\u72b6\u6001\u3002";refresh();
+                });
+                text(u8"\u7b2c "+std::to_string(std::min(5,saved.campaign.floor+1))+u8" \u5c42 \u00b7 \u751f\u547d "+std::to_string(saved.campaign.hp)+" / 60",21,{550,365});
+            }
+            button(hasSaved?u8"\u91cd\u65b0\u5f00\u59cb\uff08\u8986\u76d6\u65e7\u8fdb\u5ea6\uff09":u8"\u5f00\u59cb\u5192\u9669",{550,235},[this]{newRun();});return;
+        }
+        text(saveFailed?u8"\u4fdd\u5b58\u5931\u8d25\uff0c\u8bf7\u52ff\u9000\u51fa":u8"\u8fdb\u5ea6\u5df2\u81ea\u52a8\u4fdd\u5b58",16,{125,685},saveFailed?Color3B(255,120,110):Color3B(150,180,160));
+        button(u8"\u8fd4\u56de\u9996\u9875",{970,685},[this]{if(!pending){persist();if(!saveFailed)home=true;refresh();}});
+        if(view==Map){renderMap();return;}
+        if(view==Camp){
+            text(u8"\u8425\u706b \u00b7 \u4f11\u606f",36,{550,510},{235,204,143});
+            text(u8"\u5f53\u524d\u751f\u547d "+std::to_string(campaign.hp)+" / 60",27,{550,400});
+            text(u8"\u4f11\u606f\u6062\u590d 20 \u70b9\u751f\u547d\uff0c\u6bcf\u5904\u8425\u706b\u53ea\u80fd\u4f7f\u7528\u4e00\u6b21\u3002",23,{550,340});
+            button(u8"\u4f11\u606f\u5e76\u7ee7\u7eed\u722c\u5854",{550,230},[this]{if(!pending&&campaign.rest()){view=Map;refresh();}});return;
+        }
+        if(view==Result){
+            text(u8"\u767b\u9876\u6210\u529f\uff01",44,{550,440},{235,204,143});
+            text(u8"\u4f60\u51fb\u8d25\u4e86\u7070\u70ec\u5b88\u536b\uff0c\u5b8c\u6210\u672c\u6b21\u722c\u5854\u3002",26,{550,350});
+            button(u8"\u5f00\u59cb\u65b0\u7684\u6311\u6218",{550,230},[this]{newRun();});return;
+        }
+        panel({0,300},{1100,2},{89,101,125,255});
+        text(u8"\u7070\u70ec\u4e4b\u5854",36,{155,650},{235,204,143});
+        text(u8"\u7b2c "+std::to_string(campaign.floor+1)+u8" \u5c42 \u00b7 "+nodeName(campaign.current),20,{850,650},{164,175,195});
+        panel({140,360},{180,200},{40,78,100,255})->setTag(10);
+        panel({775,360},{180,200},{105,46,58,255})->setTag(11);
+        panel({140,565},{180,8},{60,60,70,255});panel({140,565},{180.0f*hp/60,8},{90,185,140,255});
+        panel({775,565},{180,8},{60,60,70,255});panel({775,565},{180.0f*enemy/campaign.enemyHp(),8},{210,95,95,255});
+        text(u8"\u65c5\u8005",32,{230,490});text(campaign.current==Campaign::Boss?u8"\u7070\u70ec\u5b88\u536b":campaign.current==Campaign::Elite?u8"\u7cbe\u82f1\u5b88\u536b":u8"\u5b88\u5854\u8005",32,{865,490});
+        text(u8"\u751f\u547d "+std::to_string(hp)+" / 60",24,{230,430});
+        text(u8"\u683c\u6321 "+std::to_string(block),22,{230,390},{122,204,240});
+        text(u8"\u751f\u547d "+std::to_string(enemy)+" / "+std::to_string(campaign.enemyHp()),24,{865,450});
+        text(u8"\u683c\u6321 "+std::to_string(enemyBlock)+u8" \u00b7 \u529b\u91cf "+std::to_string(enemyStrength),18,{865,415},{155,200,240});
+        text(enemy>0?u8"\u610f\u56fe\uff1a"+intentText():u8"\u5df2\u51fb\u8d25",20,{865,375},{255,190,150});
+        text(message,22,{550,330},{235,204,143});
+        text(u8"\u80fd\u91cf "+std::to_string(energy)+" / 3",24,{100,270},{130,216,242});
+        text(u8"\u56de\u5408 "+std::to_string(turn),21,{550,590},{164,175,195});
+        text(u8"\u62bd\u724c\u5806 "+std::to_string(drawPile.size())+u8"   \u5f03\u724c\u5806 "+std::to_string(discard.size()),19,{870,270});
+        if(hp>0&&enemy>0){
+            float left=550-((int)hand.size()-1)*97.0f;
+            for(int i=0;i<(int)hand.size();++i){
+                float x=left+i*194.0f;bool attack=hand[i]==0;
+                panel({x-85,80},{170,160},attack?Color4B(112,51,56,255):Color4B(40,79,107,255));
+                button(attack?u8"\u6253\u51fb  \u00b7  1\n\n\u9020\u6210 6 \u70b9\u4f24\u5bb3":u8"\u9632\u5fa1  \u00b7  1\n\n\u83b7\u5f97 5 \u70b9\u683c\u6321",{x,166},[this,i]{play(i);});
+            }
+            button(u8"\u7ed3\u675f\u56de\u5408  \u2192",{940,40},[this]{endTurn();});
+        }else if(enemy==0)button(u8"\u7ee7\u7eed\u722c\u5854  \u2192",{550,170},[this]{
+            if(pending)return;campaign.hp=hp;
+            if(campaign.completeBattle(true)){view=campaign.complete?Result:Map;refresh();}
+        });
+        else button(u8"\u91cd\u65b0\u6311\u6218",{550,170},[this]{newRun();});
+        text(u8"\u6bcf\u56de\u5408\u62bd 5 \u5f20\u724c\uff0c\u6062\u590d 3 \u70b9\u80fd\u91cf\uff1b\u683c\u6321\u5728\u4e0b\u56de\u5408\u6e05\u7a7a\u3002",18,{480,40},{164,175,195});
+    }
+public:
+    CREATE_FUNC(TowerScene);
+    bool init()override{
+        if(!Layer::init())return false;
+        load();render();return true;
+    }
+};
+
+cocos2d::Scene* MapMenuScene::createScene() {
+    auto scene=cocos2d::Scene::create();
+    auto content=TowerScene::create();
+    if(!scene||!content)return nullptr;
+    auto director=cocos2d::Director::getInstance();
+    auto size=director->getVisibleSize();auto origin=director->getVisibleOrigin();
+    float scale=std::min(size.width/1100.0f,size.height/700.0f);
+    content->setAnchorPoint(cocos2d::Vec2::ZERO);
+    content->setIgnoreAnchorPointForPosition(true);
+    content->setScale(scale);
+    content->setPosition(origin+cocos2d::Vec2((size.width-1100*scale)/2,(size.height-700*scale)/2));
+    scene->addChild(content);return scene;
+}
