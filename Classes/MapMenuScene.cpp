@@ -4,6 +4,7 @@
 #include <vector>
 #include "Campaign.h"
 #include "RunState.h"
+#include "UIFont.h"
 USING_NS_CC;
 
 class TowerScene : public Layer, private RunState {
@@ -15,12 +16,12 @@ class TowerScene : public Layer, private RunState {
     std::vector<Feedback> feedback;
     std::string message=u8"\u70b9\u51fb\u624b\u724c\u51fa\u724c\uff0c\u7136\u540e\u7ed3\u675f\u56de\u5408\u3002";
     Label* text(const std::string& s,float size,Vec2 p,Color3B c=Color3B::WHITE){
-        auto l=Label::createWithSystemFont(s,"Microsoft YaHei",size);
+        auto l=Label::createWithSystemFont(s,uiFontName(),size);
         l->setPosition(p); l->setColor(c); addChild(l,2); return l;
     }
     LayerColor* panel(Vec2 p,Size s,Color4B c){auto n=LayerColor::create(c,s.width,s.height);n->setPosition(p);addChild(n);return n;}
     void button(const std::string& s,Vec2 p,const std::function<void()>& fn){
-        auto l=Label::createWithSystemFont(s,"Microsoft YaHei",23);
+        auto l=Label::createWithSystemFont(s,uiFontName(),23);
         auto item=MenuItemLabel::create(l,[fn](Ref*){fn();});
         auto menu=Menu::create(item,nullptr);menu->setPosition(p);addChild(menu,3);
     }

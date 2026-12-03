@@ -1,6 +1,7 @@
 #include "HelloWorldScene.h"
 #include "SimpleAudioEngine.h"
 #include "MapMenuScene.h"
+#include "UIFont.h"
 #include "ui/CocosGUI.h"
 
 USING_NS_CC;
@@ -99,9 +100,8 @@ bool HelloWorld::init()
     auto button = ui::Button::create("Button-01-ChooseMap.png");
 
     // 设置按钮上的文字
-    button->setTitleFontName(
-        "/System/Library/Fonts/STHeiti Medium.ttc"
-    );
+    // 使用与平台匹配的系统字体名，避免写死某一平台的字体路径导致其他平台中文不显示
+    button->setTitleFontName(uiFontName());
     button->setTitleFontSize(28);
     button->setTitleText("选择关卡");
     button->setTitleColor(Color3B::BLACK);
