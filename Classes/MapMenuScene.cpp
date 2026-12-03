@@ -220,6 +220,17 @@ class TowerScene : public Layer, private RunState {
         text(u8"格挡 "+std::to_string(enemyBlock)+u8" · 力量 "+std::to_string(enemyStrength)+u8" · 毒 "+std::to_string(enemyPoison),18,{865,415},{155,200,240});
         text(enemy>0?u8"\u610f\u56fe\uff1a"+intentText():u8"\u5df2\u51fb\u8d25",20,{865,375},{255,190,150});
         text(message,22,{550,330},{235,204,143});
+        // 战斗日志：显示最近 4 条，越靠下越新，便于看清效果结算的先后顺序。
+        if(!log.empty()){
+            text(u8"战斗日志",15,{550,540},{110,124,146});
+            const int shown=4;
+            const int first=std::max(0,(int)log.size()-shown);
+            float y=515.0f;
+            for(int i=first;i<(int)log.size();++i){
+                text(log[i],15,{550,y},{150,166,188});
+                y-=20.0f;
+            }
+        }
         text(u8"\u80fd\u91cf "+std::to_string(energy)+" / "+std::to_string(loadout().maxEnergy),24,{100,270},{130,216,242});
         text(u8"\u56de\u5408 "+std::to_string(turn),21,{550,590},{164,175,195});
         text(u8"\u62bd\u724c\u5806 "+std::to_string(drawPile.size())+u8"   \u5f03\u724c\u5806 "+std::to_string(discard.size()),19,{870,270});

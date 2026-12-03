@@ -17,6 +17,20 @@ struct RunState {
     unsigned long long revision=0;
     std::vector<int> drawPile, discard, hand;
     std::mt19937 rng{std::random_device{}()};
+
+    // 战斗日志：按发生顺序记录关键事件，随存档一起保存。
+    // 只保留最近 maxLogLines 条，避免存档无限增长。
+    static const std::size_t maxLogLines = 60;
+    std::vector<std::string> log;
+
+    // 记录一条日志，自动带上当前回合数。
+    void logEvent(const std::string& text) {
+        log.push_back("[第 " + std::to_string(turn) + " 回合] " + text);
+        if (log.size() > maxLogLines) {
+            log.erase(log.begin());
+        }
+    }
+
     const TowerLoadout& loadout() const { return towerLoadout(role); }
     void chooseRole(TowerRole selected) {
         role = selected;
@@ -30,7 +44,9 @@ struct RunState {
         drawPile = loadout().initialPile;
         discard.clear();
         hand.clear();
+        log.clear();
         std::shuffle(drawPile.begin(), drawPile.end(), rng);
+        logEvent("战斗开始，敌人生命 " + std::to_string(enemy));
     }
     void beginPlayerTurn() {
         ++turn;
@@ -44,6 +60,7 @@ struct RunState {
             block = 0;
             energy = loadout().maxEnergy;
         }
+        logEvent("回合开始，能量 " + std::to_string(energy) + "，格挡 " + std::to_string(block));
     }
     bool valid()const{
         const auto& c=campaign;
@@ -73,19 +90,28 @@ struct RunState {
     }
     std::string encode()const{
         std::ostringstream s;
-        const int version = role==TowerRole::Legacy ? 2 : 3;
+        const int version = 4;
         s<<"CARDTOWER "<<version<<' '<<revision<<' '<<int(view)<<' '<<campaign.hp<<' '<<campaign.floor<<' '
          <<campaign.lane<<' '<<campaign.victories<<' '<<campaign.active<<' '<<campaign.complete<<' '
          <<int(campaign.current)<<' '<<hp<<' '<<enemy<<' '<<block<<' '<<energy<<' '<<turn<<' ';
         s<<enemyBlock<<' '<<enemyStrength<<' '<<intent.damage<<' '<<intent.hits<<' '<<intent.guard<<' '<<intent.strengthGain<<' ';
-        if(version==3)s<<int(role)<<' '<<enemyPoison<<' ';
+        s<<int(role)<<' '<<enemyPoison<<' ';
         for(const auto* pile:{&drawPile,&discard,&hand}){s<<pile->size()<<' ';for(int v:*pile)s<<v<<' ';}
-        s<<rng<<" END";return s.str();
+        s<<rng<<' ';
+        // 战斗日志含空格，写入时把空格替换成分隔符 0x1F，读档时再换回来，
+        // 这样每条日志都是一个不含空白的词，普通 >> 即可完整读回。
+        s<<log.size()<<' ';
+        for(const auto& line:log){
+            std::string token=line;
+            std::replace(token.begin(),token.end(),' ','\x1f');
+            s<<token<<' ';
+        }
+        s<<"END";return s.str();
     }
     static bool decode(const std::string& data,RunState& out){
         if(data.size()>20000)return false;
         RunState t;std::istringstream s(data);std::string magic,end;int version,v,n;
-        if(!(s>>magic>>version)||magic!="CARDTOWER"||version<1||version>3)return false;
+        if(!(s>>magic>>version)||magic!="CARDTOWER"||version<1||version>4)return false;
         if(!(s>>t.revision>>v)||v<0||v>3)return false;t.view=View(v);
         if(!(s>>t.campaign.hp>>t.campaign.floor>>t.campaign.lane>>t.campaign.victories
               >>t.campaign.active>>t.campaign.complete>>n)||n<0||n>3)return false;
@@ -94,8 +120,9 @@ struct RunState {
         if(version>=2){
             if(!(s>>t.enemyBlock>>t.enemyStrength>>t.intent.damage>>t.intent.hits>>t.intent.guard>>t.intent.strengthGain))return false;
         }else if(t.view==Fight){t.intent.damage=t.campaign.damage(t.turn);t.intent.hits=1;}
-        if(version==3){
-            if(!(s>>v>>t.enemyPoison)||v<int(TowerRole::Guardian)||v>int(TowerRole::Alchemist))return false;
+        if(version>=3){
+            // 版本 4 起无论什么角色都会写入角色编号，因此 Legacy（0）也是合法值。
+            if(!(s>>v>>t.enemyPoison)||v<int(TowerRole::Legacy)||v>int(TowerRole::Alchemist))return false;
             t.role=TowerRole(v);
         }
         for(auto* pile:{&t.drawPile,&t.discard,&t.hand}){
@@ -103,9 +130,19 @@ struct RunState {
             for(int i=0;i<n;++i){if(!(s>>v)||v<0||size_t(v)>=t.loadout().cards.size())return false;pile->push_back(v);}
         }
         // VS2017's random-engine reader throws on a truncated state.
-        try { if(!(s>>t.rng>>end))return false; }
+        try { if(!(s>>t.rng))return false; }
         catch(const std::exception&) { return false; }
-        if(end!="END"||!t.valid())return false;
+        if(version>=4){
+            std::size_t count=0;
+            if(!(s>>count)||count>maxLogLines)return false;
+            for(std::size_t i=0;i<count;++i){
+                std::string token;
+                if(!(s>>token)||token.size()>300)return false;
+                std::replace(token.begin(),token.end(),'\x1f',' ');
+                t.log.push_back(token);
+            }
+        }
+        if(!(s>>end)||end!="END"||!t.valid())return false;
         s>>std::ws;if(!s.eof())return false;
         out=t;return true;
     }
@@ -115,6 +152,7 @@ struct RunState {
     }
     spire::AttackResult applyPlayerCard(const spire::CardDefinition& card) {
         spire::AttackResult result;
+        logEvent("打出「" + card.name + "」");
         auto character = makeTowerCharacter(role);
         if (character) {
             spire::Combatant target(campaign.enemyHp());
@@ -135,6 +173,13 @@ struct RunState {
             block += card.block;
         }
         energy -= card.energyCost;
+
+        // 按结算顺序记录效果，便于战斗日志追溯先后。
+        if (result.hpLost) logEvent("造成 " + std::to_string(result.hpLost) + " 点伤害");
+        if (result.blockLost) logEvent("敌人护盾抵挡 " + std::to_string(result.blockLost) + " 点");
+        if (result.bonusDamage) logEvent("毒刃消耗中毒，额外 " + std::to_string(result.bonusDamage) + " 点伤害");
+        if (card.block) logEvent("获得 " + std::to_string(card.block) + " 点格挡");
+        if (card.poison) logEvent("施加 " + std::to_string(card.poison) + " 层中毒");
         return result;
     }
     int resolveEnemyPoison() {
@@ -145,6 +190,7 @@ struct RunState {
         const int loss = target.resolvePoison();
         enemy = target.hp();
         enemyPoison = target.poison();
+        if (loss) logEvent("敌人受到 " + std::to_string(loss) + " 点毒伤，剩余中毒 " + std::to_string(enemyPoison) + " 层");
         return loss;
     }
     int resolveEnemy(){
@@ -155,14 +201,21 @@ struct RunState {
             hp=std::max(0,hp-(intent.damage-absorbed));
         }
         enemyBlock=intent.guard;enemyStrength=std::min(50,enemyStrength+intent.strengthGain);
-        campaign.hp=hp;return before-hp;
+        campaign.hp=hp;
+        const int dealt=before-hp;
+        if(intent.hits)logEvent("敌人攻击 "+std::to_string(intent.hits)+" 次，你受到 "+std::to_string(dealt)+" 点伤害");
+        if(intent.guard)logEvent("敌人获得 "+std::to_string(intent.guard)+" 点格挡");
+        if(intent.strengthGain)logEvent("敌人力量 +"+std::to_string(intent.strengthGain));
+        return dealt;
     }
 };
 
 inline int saveStateSelfTest(){
     RunState s,t;s.campaign.enter(1);s.view=RunState::Fight;s.turn=3;s.hp=s.campaign.hp=23;
     s.enemy=12;s.block=5;s.energy=1;s.drawPile={0,0,1};s.hand={0,1};s.discard={0,0,1,1,1};s.revision=42;
+    s.logEvent("测试日志：中文与 空格 都要还原");
     if(!RunState::decode(s.encode(),t)||s.encode()!=t.encode()||s.rng()!=t.rng())return 20;
+    if(t.log.size()!=1||t.log[0]!=s.log[0])return 28;
     if(RunState::decode("CARDTOWER 99",t)||RunState::decode(s.encode()+" garbage",t))return 21;
     auto bad=s;bad.hand.push_back(0);if(RunState::decode(bad.encode(),t))return 22;
     bad=s;bad.energy=4;if(RunState::decode(bad.encode(),t))return 23;
@@ -190,9 +243,18 @@ inline int enemySelfTest(){
     fixture.intent=multi;fixture.enemyBlock=6;fixture.enemyStrength=2;
     fixture.hand={0,0,0,0,0};fixture.drawPile={1,1,1,1,1};RunState restored;
     if(!RunState::decode(fixture.encode(),restored)||restored.encode()!=fixture.encode())return 56;
-    auto old=fixture.encode();old.replace(0,11,"CARDTOWER 1");
-    std::istringstream input(old);std::string token;std::ostringstream legacy;
-    for(int i=0;input>>token;++i)if(i<16||i>=22)legacy<<token<<' ';
+    // 显式构造一份版本 1 的旧存档，验证旧格式仍能读入并推导出敌人意图。
+    // 版本 1 没有意图字段和角色字段，读档时应按当前层数重新计算意图。
+    std::ostringstream legacy;
+    legacy<<"CARDTOWER 1 "<<fixture.revision<<' '<<int(fixture.view)<<' '
+          <<fixture.campaign.hp<<' '<<fixture.campaign.floor<<' '<<fixture.campaign.lane<<' '
+          <<fixture.campaign.victories<<' '<<fixture.campaign.active<<' '<<fixture.campaign.complete<<' '
+          <<int(fixture.campaign.current)<<' '
+          <<fixture.hp<<' '<<fixture.enemy<<' '<<fixture.block<<' '<<fixture.energy<<' '<<fixture.turn<<' ';
+    for(const auto* pile:{&fixture.drawPile,&fixture.discard,&fixture.hand}){
+        legacy<<pile->size()<<' ';for(int v:*pile)legacy<<v<<' ';
+    }
+    legacy<<fixture.rng<<" END";
     if(!RunState::decode(legacy.str(),restored)||restored.intent.damage!=fixture.campaign.damage(1)||restored.intent.hits!=1)return 57;
     return 0;
 }
