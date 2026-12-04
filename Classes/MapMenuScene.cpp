@@ -90,7 +90,7 @@ class TowerScene : public Layer, private RunState {
     }
     void renderMap(){
         text(u8"\u7070\u70ec\u4e4b\u5854 \u00b7 \u722c\u5854\u8def\u7ebf",34,{550,650},{235,204,143});
-        text(u8"\u751f\u547d "+std::to_string(campaign.hp)+" / "+std::to_string(loadout().maxHp)+u8"     \u5df2\u83b7\u80dc "+std::to_string(campaign.victories)+u8" \u573a",22,{550,602});
+        text(u8"\u751f\u547d "+std::to_string(campaign.hp)+" / "+std::to_string(loadout().maxHp)+u8"     \u5df2\u83b7\u80dc "+std::to_string(campaign.victories)+u8" \u573a     \u724c\u7ec4 "+std::to_string(deck.size())+u8" \u5f20",22,{550,602});
         auto lines=DrawNode::create();addChild(lines);
         for(int r=0;r<4;++r)for(int a=0;a<3;++a)for(int b=0;b<3;++b){
             if(std::abs(a-b)<=1&&(r!=3||b==1))
@@ -138,6 +138,16 @@ class TowerScene : public Layer, private RunState {
         discard.push_back(cardIndex);
         hand.erase(hand.begin()+i);
         if(enemy==0)message=u8"\u6218\u6597\u80dc\u5229\uff01\u4f60\u51fb\u8d25\u4e86\u5b88\u5854\u8005\u3002";
+        refresh();
+    }
+    void pickReward(int i){
+        if(pending)return;
+        if(i<0||i>=(int)reward.size())return;
+        // 先记下卡牌下标：takeReward 成功后会清空 reward，
+        // 之后就取不到这张卡的名字了。
+        const int card=reward[i];
+        if(!takeReward(i))return;
+        feedback.push_back({u8"获得「"+loadout().cards[card].name+u8"」",{550,330},{235,204,143}});
         refresh();
     }
     void endTurn(){
@@ -201,6 +211,34 @@ class TowerScene : public Layer, private RunState {
             text(u8"\u4f11\u606f\u6062\u590d 20 \u70b9\u751f\u547d\uff0c\u6bcf\u5904\u8425\u706b\u53ea\u80fd\u4f7f\u7528\u4e00\u6b21\u3002",23,{550,340});
             button(u8"\u4f11\u606f\u5e76\u7ee7\u7eed\u722c\u5854",{550,230},[this]{if(!pending&&campaign.rest(loadout().maxHp)){view=Map;refresh();}});return;
         }
+        if(view==Reward){
+            // \u6218\u540e\u9009\u724c\uff1a\u6700\u591a\u4e09\u5f20\u5019\u9009\u5361\u6a2a\u5411\u6392\u5217\uff0c\u70b9\u51fb\u201c\u52a0\u5165\u724c\u7ec4\u201d\u5373\u9009\u4e2d\u3002
+            // \u4e5f\u53ef\u4ee5\u8df3\u8fc7\uff0c\u8df3\u8fc7\u4e0d\u4f1a\u6539\u53d8\u73b0\u6709\u724c\u7ec4\u3002
+            text(u8"\u6218\u6597\u80dc\u5229 \u00b7 \u9009\u62e9\u4e00\u5f20\u5361\u724c\u52a0\u5165\u724c\u7ec4",36,{550,585},{235,204,143});
+            text(u8"\u9009\u4e2d\u7684\u724c\u4f1a\u8fdb\u5165\u4e4b\u540e\u7684\u6218\u6597\uff1b\u4e5f\u53ef\u4ee5\u8df3\u8fc7\uff0c\u53ea\u4fdd\u7559\u73b0\u6709\u724c\u7ec4\u3002",20,{550,535},{184,195,211});
+            const int count=static_cast<int>(reward.size());
+            const float gap=280.0f;
+            const float left=550.0f-(count-1)*gap/2.0f;
+            for(int i=0;i<count;++i){
+                const float x=left+i*gap;
+                const auto& card=loadout().cards[reward[i]];
+                // \u5361\u724c\u5e95\u8272\u6cbf\u7528\u6218\u6597\u754c\u9762\u7684\u914d\u8272\uff1a\u653b\u51fb\u7ea2\u3001\u9632\u5fa1\u84dd\u3001\u5176\u4ed6\uff08\u4e2d\u6bd2\uff09\u7eff\u3002
+                const auto color=card.damage?Color4B(112,51,56,255):card.block?Color4B(40,79,107,255):Color4B(48,79,48,255);
+                panel({x-105,245},{210,250},color);
+                text(card.name,28,{x,450});
+                std::string detail=u8"\u6d88\u8017 "+std::to_string(card.energyCost)+u8" \u80fd\u91cf";
+                if(card.damage)detail+=u8"\n\u9020\u6210 "+std::to_string(card.damage)+u8" \u70b9\u4f24\u5bb3";
+                if(card.block)detail+=u8"\n\u83b7\u5f97 "+std::to_string(card.block)+u8" \u70b9\u683c\u6321";
+                if(card.poison)detail+=u8"\n\u65bd\u52a0 "+std::to_string(card.poison)+u8" \u5c42\u4e2d\u6bd2";
+                text(detail,20,{x,360},{230,235,245});
+                button(u8"\u52a0\u5165\u724c\u7ec4",{x,285},[this,i]{pickReward(i);});
+            }
+            button(u8"\u8df3\u8fc7\uff0c\u4e0d\u62ff\u724c",{550,175},[this]{
+                if(pending)return;
+                if(RunState::skipReward())refresh();
+            });
+            return;
+        }
         if(view==Result){
             text(u8"\u767b\u9876\u6210\u529f\uff01",44,{550,440},{235,204,143});
             text(u8"\u4f60\u51fb\u8d25\u4e86\u7070\u70ec\u5b88\u536b\uff0c\u5b8c\u6210\u672c\u6b21\u722c\u5854\u3002",26,{550,350});
@@ -250,7 +288,14 @@ class TowerScene : public Layer, private RunState {
             button(u8"\u7ed3\u675f\u56de\u5408  \u2192",{940,40},[this]{endTurn();});
         }else if(enemy==0)button(u8"\u7ee7\u7eed\u722c\u5854  \u2192",{550,170},[this]{
             if(pending)return;campaign.hp=hp;
-            if(campaign.completeBattle(true)){view=campaign.complete?Result:Map;refresh();}
+            if(campaign.completeBattle(true)){
+                // \u666e\u901a\u6218\u6597\u548c\u7cbe\u82f1\u6218\u80dc\u5229\u540e\u5148\u8fdb\u5165\u9009\u724c\u754c\u9762\uff1b
+                // \u9996\u9886\u6218\u7ed3\u675f\u6574\u7ae0\uff0c\u76f4\u63a5\u8fdb\u5165\u767b\u9876\u7ed3\u7b97\uff0c\u4e0d\u518d\u53d1\u724c\u3002
+                if(campaign.complete)view=Result;
+                else if(campaign.current==Campaign::Combat||campaign.current==Campaign::Elite)beginReward();
+                else view=Map;
+                refresh();
+            }
         });
         else button(u8"\u91cd\u65b0\u6311\u6218",{550,170},[this]{showRoleSelection();});
         text(u8"每回合抽 5 张牌，恢复能量。",18,{480,40},{164,175,195});
