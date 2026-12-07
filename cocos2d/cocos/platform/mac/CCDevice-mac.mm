@@ -309,23 +309,35 @@ static bool _initWithString(const char * text, Device::TextAlign align, const ch
                                      realDimensions.width, realDimensions.height);
         
         
-        [[NSGraphicsContext currentContext] setShouldAntialias:NO];
-        
-        NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(POTWide, POTHigh)];
-        [image lockFocus];
-        // patch for mac retina display and lableTTF
-        [[NSAffineTransform transform] set];
+        // Render directly into tightly packed RGBA8 pixels. NSImage lockFocus
+        // chooses a backing representation based on the display; its pixel size,
+        // row stride and component format must not be assumed to match RGBA8.
+        const NSUInteger bytesPerRow = POTWide * 4;
+        const NSUInteger textureSize = bytesPerRow * POTHigh;
+        NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc]
+            initWithBitmapDataPlanes:nullptr
+            pixelsWide:POTWide pixelsHigh:POTHigh
+            bitsPerSample:8 samplesPerPixel:4
+            hasAlpha:YES isPlanar:NO
+            colorSpaceName:NSDeviceRGBColorSpace
+            bitmapFormat:0 bytesPerRow:bytesPerRow bitsPerPixel:32];
+        CC_BREAK_IF(!bitmap);
+
+        NSGraphicsContext *context = [NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
+        if (!context || ![bitmap bitmapData]) {
+            [bitmap release];
+            break;
+        }
+        memset([bitmap bitmapData], 0, textureSize);
+        [NSGraphicsContext saveGraphicsState];
+        [NSGraphicsContext setCurrentContext:context];
+        [context setShouldAntialias:YES];
         [stringWithAttributes drawInRect:textRect];
-        NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithFocusedViewRect:NSMakeRect (0.0f, 0.0f, POTWide, POTHigh)];
-        [image unlockFocus];
-        
-        auto data = (unsigned char*) [bitmap bitmapData];  //Use the same buffer to improve the performance.
-        
-        NSUInteger textureSize = POTWide * POTHigh * 4;
-        auto dataNew = (unsigned char*)malloc(sizeof(unsigned char) * textureSize);
+        [NSGraphicsContext restoreGraphicsState];
+
+        auto dataNew = (unsigned char*)malloc(textureSize);
         if (dataNew) {
-            memcpy(dataNew, data, textureSize);
-            // output params
+            memcpy(dataNew, [bitmap bitmapData], textureSize);
             info->width = static_cast<int>(POTWide);
             info->height = static_cast<int>(POTHigh);
             info->data = dataNew;
@@ -334,7 +346,6 @@ static bool _initWithString(const char * text, Device::TextAlign align, const ch
             ret = true;
         }
         [bitmap release];
-        [image release];
     } while (0);
     return ret;
 }
