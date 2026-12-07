@@ -33,6 +33,7 @@ struct RunState {
     int enemyBlock = 0;
     int enemyStrength = 0;
     int enemyPoison = 0;
+    int enemyVariant = 0; // 0: original enemy, 1: ordinary shield sentry
 
     TowerRole role = TowerRole::Legacy;
     EnemyIntent intent;
@@ -211,6 +212,7 @@ struct RunState {
     void beginFight() {
         hp = campaign.hp;
         enemy = campaign.enemyHp();
+        enemyVariant = campaign.current == Campaign::Combat && campaign.lane == 1 ? 1 : 0;
 
         enemyBlock = 0;
         enemyStrength = 0;
@@ -258,6 +260,70 @@ struct RunState {
             "回合开始，能量 " + std::to_string(energy) +
             "，格挡 " + std::to_string(block)
         );
+    }
+
+    const char* enemyName() const {
+        if (campaign.current == Campaign::Boss) return u8"灰烬守卫";
+        if (campaign.current == Campaign::Elite) return u8"精英守卫";
+        return enemyVariant ? u8"持盾哨兵" : u8"守塔者";
+    }
+
+    void updateEnemyIntent() {
+        if (turn < 1 || hp <= 0 || enemy <= 0) return;
+        const auto next = planEnemy(campaign.current, turn,
+            enemy <= campaign.enemyHp()/2, enemyStrength, enemyVariant);
+        if (next.damage != intent.damage || next.hits != intent.hits ||
+            next.guard != intent.guard || next.strengthGain != intent.strengthGain) {
+            logEvent(std::string(enemyName()) + u8"意图更新：伤害 " + std::to_string(next.damage) +
+                u8" × " + std::to_string(next.hits) + u8"，护盾 " + std::to_string(next.guard) +
+                u8"，力量 " + std::to_string(next.strengthGain));
+        }
+        intent = next;
+    }
+
+    int drawCards(int count) {
+        int drawn = 0;
+        while (drawn < count && hand.size() < 5) {
+            if (drawPile.empty() && !discard.empty()) {
+                drawPile.swap(discard);
+                std::shuffle(drawPile.begin(), drawPile.end(), rng);
+                logEvent(u8"抽牌堆耗尽：弃牌堆洗入抽牌堆");
+            }
+            if (drawPile.empty()) break;
+            hand.push_back(drawPile.back()); drawPile.pop_back(); ++drawn;
+        }
+        if (drawn) logEvent(u8"抽牌 " + std::to_string(drawn) + u8" 张");
+        if (drawn < count && hand.size() < 5)
+            logEvent(u8"抽牌堆与弃牌堆均为空，停止抽牌");
+        return drawn;
+    }
+
+    bool canPlayCard(int index, std::string& reason) const {
+        if (view != Fight || !campaign.active || turn < 1 || hp <= 0) {
+            reason = u8"当前不在可出牌的玩家回合"; return false;
+        }
+        if (enemy <= 0) { reason = u8"没有存活的敌方目标"; return false; }
+        if (index < 0 || index >= static_cast<int>(hand.size())) {
+            reason = u8"这张牌不在你的手牌中"; return false;
+        }
+        const int card = hand[index];
+        if (card < 0 || card >= static_cast<int>(loadout().cards.size()) ||
+            std::find(deck.begin(), deck.end(), card) == deck.end()) {
+            reason = u8"卡牌不属于当前角色的牌组"; return false;
+        }
+        if (energy < loadout().cards[card].energyCost) {
+            reason = u8"能量不足"; return false;
+        }
+        reason.clear(); return true;
+    }
+
+    bool playHandCard(int index, spire::AttackResult& result, std::string& reason) {
+        if (!canPlayCard(index, reason)) return false;
+        const int card = hand[index];
+        result = applyPlayerCard(loadout().cards[card]);
+        discard.push_back(card); hand.erase(hand.begin()+index);
+        updateEnemyIntent();
+        return true;
     }
 
     void beginReward() {
@@ -312,6 +378,8 @@ struct RunState {
     bool valid() const {
         const auto& c = campaign;
         if (!c.routeValid()) return false;
+
+        if (enemyVariant < 0 || enemyVariant > 1) return false;
 
         if (role < TowerRole::Legacy ||
             role > TowerRole::Alchemist) {
@@ -446,8 +514,8 @@ struct RunState {
     std::string encode() const {
         std::ostringstream s;
 
-        // 版本 8 追加本局唯一编号，用于结算记录去重。
-        const int version = 8;
+        // 版本 9 追加普通敌人类型，保留旧存档已有意图。
+        const int version = 9;
 
         s << "CARDTOWER " << version << ' '
           << revision << ' '
@@ -522,7 +590,7 @@ struct RunState {
         for (const auto& row : campaign.layout)
             for (auto node : row) s << int(node) << ' ';
         for (int lane : campaign.path) s << lane << ' ';
-        s << runId << ' ';
+        s << runId << ' ' << enemyVariant << ' ';
         s << "END";
         return s.str();
     }
@@ -545,7 +613,7 @@ struct RunState {
         if (!(s >> magic >> version) ||
             magic != "CARDTOWER" ||
             version < 1 ||
-            version > 8) {
+            version > 9) {
             return false;
         }
 
@@ -752,6 +820,7 @@ struct RunState {
         }
 
         if (version >= 8 && !(s >> t.runId)) return false;
+        if (version >= 9 && !(s >> t.enemyVariant)) return false;
 
         if (!(s >> end) || end != "END" || !t.valid()) {
             return false;

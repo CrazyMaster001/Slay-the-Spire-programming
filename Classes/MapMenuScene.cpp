@@ -33,6 +33,8 @@ private:
     bool pending = false;
     bool choosingRole = false;
     bool showingRelics = false;
+    bool showingLog = false;
+    int logPage = 0;
 
     struct Feedback {
         std::string label;
@@ -317,6 +319,7 @@ private:
         choosingRole = false;
         showingRelics = false;
         showingHistory = false;
+        showingLog = false;
         summaryTab = summaryPage = 0;
         home = false;
 
@@ -387,6 +390,21 @@ private:
             0,
             "refresh"
         );
+    }
+
+    void renderCombatLog() {
+        text(u8"战斗日志 · 按结算顺序", 30, {550, 620}, {235,204,143});
+        const int pages = std::max(1, (static_cast<int>(log.size())+7)/8);
+        logPage = std::max(0, std::min(logPage, pages-1));
+        for (int i=logPage*8; i<static_cast<int>(log.size()) && i<logPage*8+8; ++i) {
+            auto label=text(std::to_string(i+1)+". "+log[i],18,{550,550.0f-(i%8)*49});
+            label->setDimensions(960,46);
+            label->setAlignment(TextHAlignment::LEFT,TextVAlignment::CENTER);
+        }
+        text(std::to_string(logPage+1)+" / "+std::to_string(pages)+u8" · 保留最近 60 条事件",18,{550,115});
+        if(logPage>0)button(u8"上一页",{260,115},[this]{if(pending)return;--logPage;redrawSummary();});
+        if(logPage+1<pages)button(u8"下一页",{840,115},[this]{if(pending)return;++logPage;redrawSummary();});
+        button(u8"返回",{550,55},[this]{if(pending)return;showingLog=false;redrawSummary();});
     }
 
     std::string intentText() const {
@@ -546,53 +564,22 @@ private:
     void startTurn() {
         beginPlayerTurn();
 
-        intent = planEnemy(
-            campaign.current,
-            turn,
-            enemy <= campaign.enemyHp() / 2,
-            enemyStrength
-        );
-
-        for (int i = 0; i < 5; ++i) {
-            if (drawPile.empty()) {
-                drawPile.swap(discard);
-
-                std::shuffle(
-                    drawPile.begin(),
-                    drawPile.end(),
-                    rng
-                );
-            }
-
-            if (drawPile.empty()) {
-                break;
-            }
-
-            hand.push_back(drawPile.back());
-            drawPile.pop_back();
-        }
+        updateEnemyIntent();
+        drawCards(5);
     }
 
     void play(int index) {
-        if (pending ||
-            view != Fight ||
-            hp <= 0 ||
-            enemy <= 0 ||
-            index < 0 ||
-            index >= static_cast<int>(hand.size())) {
+        if (pending) return;
+        spire::AttackResult result;
+        std::string reason;
+        // Copy the definition before the validated operation removes the hand entry.
+        if (!canPlayCard(index, reason)) {
+            message = reason;
+            redrawSummary();
             return;
         }
-
-        const int cardIndex = hand[index];
-        const auto& card = loadout().cards[cardIndex];
-
-        if (energy < card.energyCost) {
-            message = u8"能量不足";
-            refresh();
-            return;
-        }
-
-        const auto result = applyPlayerCard(card);
+        const auto card = loadout().cards[hand[index]];
+        if (!playHandCard(index, result, reason)) return;
 
         message = u8"使用" + card.name;
 
@@ -635,11 +622,8 @@ private:
             });
         }
 
-        discard.push_back(cardIndex);
-        hand.erase(hand.begin() + index);
-
         if (enemy == 0) {
-            message = u8"战斗胜利！你击败了守塔者。";
+            message = u8"战斗胜利！你击败了" + std::string(enemyName()) + u8"。";
         }
 
         refresh();
@@ -1017,6 +1001,7 @@ private:
                 if (!saveFailed) {
                     home = true;
                     showingRelics = false;
+                    showingLog = false;
                 }
 
                 refresh();
@@ -1025,11 +1010,20 @@ private:
 
         button(
             u8"遗物 (" + std::to_string(relics.size()) + ")",
-            {550, 685},
+            {430, 685},
             [this] {
+                showingLog = false;
                 toggleRelicPanel();
             }
         );
+
+        if (!log.empty()) button(u8"战斗日志", {650, 685}, [this] {
+            if (pending) return;
+            showingLog = !showingLog; showingRelics = false;
+            logPage = std::max(0, (static_cast<int>(log.size())-1)/8);
+            redrawSummary();
+        });
+        if (showingLog) { renderCombatLog(); return; }
 
         if (showingRelics) {
             renderRelics();
@@ -1245,11 +1239,7 @@ private:
         text(towerRoleName(role), 32, {230, 490});
 
         text(
-            campaign.current == Campaign::Boss
-                ? u8"灰烬守卫"
-                : campaign.current == Campaign::Elite
-                    ? u8"精英守卫"
-                    : u8"守塔者",
+            enemyName(),
             32,
             {865, 490}
         );
