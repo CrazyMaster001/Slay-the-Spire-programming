@@ -2,12 +2,17 @@
 
 #include "Character.h"
 
+#include <memory>
+#include <string>
+#include <vector>
+
 namespace spire {
 
+// 编号写入存档后不能随意修改。
 enum class RelicId {
-    GuardianBadge,
-    PoisonBottle,
-    FortitudeCharm
+    GuardianBadge = 0,
+    PoisonBottle = 1,
+    FortitudeCharm = 2
 };
 
 using RelicLog = std::vector<std::string>;
@@ -21,6 +26,9 @@ struct RelicInfo {
 class Relic {
 public:
     virtual ~Relic() = default;
+
+    // 复制遗物，避免不同 RunState 共享可变对象。
+    virtual std::unique_ptr<Relic> clone() const = 0;
 
     virtual RelicId id() const = 0;
     virtual std::string name() const = 0;
@@ -44,6 +52,10 @@ protected:
 
 class GuardianBadge final : public Relic {
 public:
+    std::unique_ptr<Relic> clone() const override {
+        return std::unique_ptr<Relic>(new GuardianBadge(*this));
+    }
+
     RelicId id() const override {
         return RelicId::GuardianBadge;
     }
@@ -61,6 +73,10 @@ public:
 
 class PoisonBottle final : public Relic {
 public:
+    std::unique_ptr<Relic> clone() const override {
+        return std::unique_ptr<Relic>(new PoisonBottle(*this));
+    }
+
     RelicId id() const override {
         return RelicId::PoisonBottle;
     }
@@ -80,6 +96,10 @@ public:
 
 class FortitudeCharm final : public Relic {
 public:
+    std::unique_ptr<Relic> clone() const override {
+        return std::unique_ptr<Relic>(new FortitudeCharm(*this));
+    }
+
     RelicId id() const override {
         return RelicId::FortitudeCharm;
     }
@@ -95,14 +115,37 @@ public:
         RelicLog& log) override;
 };
 
+bool isValidRelicId(RelicId id);
+
+const std::vector<RelicId>& allRelicIds();
+
 std::unique_ptr<Relic> createRelic(RelicId id);
 
 class RelicManager {
 public:
+    RelicManager() = default;
+
+    RelicManager(const RelicManager& other);
+    RelicManager& operator=(const RelicManager& other);
+
+    RelicManager(RelicManager&&) noexcept = default;
+    RelicManager& operator=(RelicManager&&) noexcept = default;
+
     bool equip(RelicId id);
+    bool remove(RelicId id);
     bool hasRelic(RelicId id) const;
 
+    void clear();
+
+    std::size_t size() const {
+        return relics_.size();
+    }
+
+    std::vector<RelicId> getRelicIds() const;
     std::vector<RelicInfo> getRelicInfos() const;
+
+    // 先校验并构建新列表，失败时保留原有遗物。
+    bool restore(const std::vector<RelicId>& ids);
 
     RelicLog onBattleStart(Character& owner);
 
@@ -114,7 +157,7 @@ public:
     RelicLog onTurnEnd(Character& owner);
 
 private:
-    // vector 中的装备顺序就是同一时机的结算顺序。
+    // 装备顺序就是同一事件下的触发顺序。
     std::vector<std::unique_ptr<Relic>> relics_;
 };
 
