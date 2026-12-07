@@ -185,6 +185,7 @@ private:
         static_cast<RunState&>(*this) = RunState();
 
         revision = nextRevision;
+        campaign.generate(rng);
         chooseRole(selected);
 
         choosingRole = false;
@@ -312,7 +313,7 @@ private:
 
     void renderMap() {
         text(
-            u8"灰烬之塔 · 爬塔路线",
+            campaign.generated ? u8"灰烬之塔 · 随机路线" : u8"灰烬之塔 · 经典路线",
             34,
             {550, 650},
             {235, 204, 143}
@@ -336,8 +337,7 @@ private:
         for (int row = 0; row < 4; ++row) {
             for (int from = 0; from < 3; ++from) {
                 for (int to = 0; to < 3; ++to) {
-                    if (std::abs(from - to) <= 1 &&
-                        (row != 3 || to == 1)) {
+                    if (campaign.connected(row, from, to)) {
 
                         lines->drawLine(
                             {
@@ -348,7 +348,9 @@ private:
                                 300.0f + to * 250,
                                 225.0f + row * 95
                             },
-                            Color4F(.23f, .28f, .35f, 1)
+                            (campaign.visited(row, from) && campaign.visited(row+1, to))
+                                ? Color4F(.28f, .8f, .57f, 1)
+                                : Color4F(.23f, .28f, .35f, 1)
                         );
                     }
                 }
@@ -367,20 +369,24 @@ private:
                 const bool enabled =
                     campaign.available(row, column);
 
+                const bool walked = campaign.visited(row, column);
+                const bool position = walked && row == campaign.positionRow();
                 panel(
                     {x - 72, y - 28},
                     {144, 56},
                     enabled
                         ? Color4B(112, 86, 43, 255)
-                        : Color4B(37, 46, 61, 255)
+                        : walked ? Color4B(33, 94, 75, 255)
+                                  : Color4B(37, 46, 61, 255)
                 );
 
                 std::string title =
                     nodeName(campaign.node(row, column));
 
-                if (row < campaign.floor) {
-                    title = u8"已通过层";
-                }
+                if (position) title = u8"当前位置";
+                else if (walked) title = u8"已走·" + title;
+                else if (row < campaign.floor) title = u8"未选择";
+
 
                 if (enabled) {
                     button(
@@ -395,14 +401,14 @@ private:
                         title,
                         21,
                         {x, y},
-                        {128, 140, 158}
+                        walked ? Color3B(195, 245, 219) : Color3B(128, 140, 158)
                     );
                 }
             }
         }
 
         text(
-            u8"选择金色节点前进 · 相邻路线可切换 · 生命在战斗间保留",
+            u8"金色：可前进  绿色：已走路线  灰色：未选择或未解锁",
             20,
             {550, 55},
             {184, 195, 211}

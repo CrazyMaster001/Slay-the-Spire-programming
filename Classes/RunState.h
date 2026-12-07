@@ -300,6 +300,7 @@ struct RunState {
 
     bool valid() const {
         const auto& c = campaign;
+        if (!c.routeValid()) return false;
 
         if (role < TowerRole::Legacy ||
             role > TowerRole::Alchemist) {
@@ -343,7 +344,7 @@ struct RunState {
             c.lane < -1 ||
             c.lane > 2 ||
             c.victories < 0 ||
-            c.victories > 4 ||
+            c.victories > Campaign::floors ||
             c.current < Campaign::Combat ||
             c.current > Campaign::Boss ||
             hp < 0 ||
@@ -434,8 +435,8 @@ struct RunState {
     std::string encode() const {
         std::ostringstream s;
 
-        // 版本 6 新增遗物列表。
-        const int version = 6;
+        // 版本 7 追加路线布局与实际经过的节点。
+        const int version = 7;
 
         s << "CARDTOWER " << version << ' '
           << revision << ' '
@@ -506,6 +507,10 @@ struct RunState {
             s << static_cast<int>(id) << ' ';
         }
 
+        s << int(campaign.generated) << ' ';
+        for (const auto& row : campaign.layout)
+            for (auto node : row) s << int(node) << ' ';
+        for (int lane : campaign.path) s << lane << ' ';
         s << "END";
         return s.str();
     }
@@ -528,7 +533,7 @@ struct RunState {
         if (!(s >> magic >> version) ||
             magic != "CARDTOWER" ||
             version < 1 ||
-            version > 6) {
+            version > 7) {
             return false;
         }
 
@@ -712,6 +717,26 @@ struct RunState {
         } else {
             // 旧存档补发角色起始遗物，但不重放战斗开始效果。
             t.equipStartingRelic();
+        }
+
+        if (version >= 7) {
+            int generated = -1;
+            if (!(s >> generated) || generated < 0 || generated > 1) return false;
+            t.campaign.generated = generated != 0;
+            for (auto& row : t.campaign.layout) {
+                for (auto& node : row) {
+                    int value = -1;
+                    if (!(s >> value) || value < Campaign::Combat || value > Campaign::Boss) return false;
+                    node = static_cast<Campaign::Node>(value);
+                }
+            }
+            for (int& lane : t.campaign.path)
+                if (!(s >> lane)) return false;
+        } else {
+            // Older saves know only the last position. Do not invent earlier choices.
+            const int row = t.campaign.positionRow();
+            if (row >= 0 && row < Campaign::floors)
+                t.campaign.path[row] = t.campaign.lane;
         }
 
         if (!(s >> end) || end != "END" || !t.valid()) {
