@@ -1,6 +1,8 @@
 #include "MapMenuScene.h"
 #include "Campaign.h"
 #include "RunState.h"
+#include "RunArchive.h"
+#include <map>
 #include "UIFont.h"
 
 #include <algorithm>
@@ -19,6 +21,14 @@ private:
     bool foundSaveFile = false;
 
     RunState saved;
+    RunArchive archive;
+    bool archiveFailed = false;
+    bool showingHistory = false;
+    int historyIndex = -1;
+    int historyPage = 0;
+    int summaryTab = 0;
+    int summaryPage = 0;
+
 
     bool pending = false;
     bool choosingRole = false;
@@ -130,6 +140,7 @@ private:
             return;
         }
 
+        ensureRunId();
         ++revision;
 
         const auto data = encode();
@@ -154,6 +165,121 @@ private:
 
         saved = static_cast<RunState&>(*this);
         hasSaved = true;
+        archiveResult();
+    }
+
+    std::string archivePath(int slot) {
+        return FileUtils::getInstance()->getWritablePath() + "cardtower-history-" + std::to_string(slot) + ".dat";
+    }
+
+    void loadArchive() {
+        auto files = FileUtils::getInstance(); bool found=false, loaded=false;
+        for (int slot=0;slot<2;++slot) {
+            const auto path=archivePath(slot);
+            if (!files->isFileExist(path)) continue;
+            found=true;RunArchive candidate;
+            if (RunArchive::decode(files->getStringFromFile(path),candidate) &&
+                (!loaded || candidate.revision>archive.revision)) {
+                archive=candidate;loaded=true;
+            }
+        }
+        archiveFailed=found&&!loaded;
+    }
+
+    void archiveResult() {
+        if (!runFinished(*this) || archive.contains(runId)) return;
+        auto candidate=archive;
+        if (!candidate.add(*this,static_cast<long long>(std::time(nullptr)))) return;
+        const auto path=archivePath(static_cast<int>(candidate.revision%2));
+        auto files=FileUtils::getInstance();RunArchive verified;
+        archiveFailed=!files->writeStringToFile(candidate.encode(),path) ||
+            !RunArchive::decode(files->getStringFromFile(path),verified) ||
+            verified.encode()!=candidate.encode();
+        if (!archiveFailed) archive=candidate;
+    }
+
+    void redrawSummary() {
+        pending=true;
+        scheduleOnce([this](float){pending=false;render();},0,"refresh");
+    }
+
+    void renderHistory() {
+        text(u8"冒险记录",36,{550,620},{235,204,143});
+        text(u8"最近 10 局 · 点击查看结算、路线、牌组与遗物",21,{550,565});
+        if (archive.records.empty()) text(u8"还没有已结束的冒险，完成一局后会自动记录。",23,{550,360});
+        const int pages=std::max(1,(static_cast<int>(archive.records.size())+4)/5);
+        historyPage=std::max(0,std::min(historyPage,pages-1));
+        for (int i=historyPage*5;i<static_cast<int>(archive.records.size())&&i<historyPage*5+5;++i) {
+            const auto& record=archive.records[i];const auto& state=record.state;
+            const auto title=recordDate(record.endedAt)+"   "+towerRoleName(state.role)+
+                (state.campaign.complete ? u8" · 通关" : u8" · 失败")+
+                u8" · 第 "+std::to_string(std::min(5,state.campaign.floor+1))+u8" 层";
+            button(title,{550,480.0f-(i%5)*65},[this,i]{
+                if(pending)return;historyIndex=i;summaryTab=summaryPage=0;redrawSummary();
+            });
+        }
+        text(std::to_string(historyPage+1)+" / "+std::to_string(pages),20,{550,155});
+        if(historyPage>0)button(u8"上一页",{300,155},[this]{if(pending)return;--historyPage;redrawSummary();});
+        if(historyPage+1<pages)button(u8"下一页",{800,155},[this]{if(pending)return;++historyPage;redrawSummary();});
+        button(u8"返回首页",{550,85},[this]{if(pending)return;showingHistory=false;home=true;redrawSummary();});
+    }
+
+    void renderSummary(const RunState& state, bool historical) {
+        const auto& c=state.campaign;
+        text(c.complete ? u8"登顶成功 · 本局结算" : u8"挑战失败 · 本局结算",34,{550,615},{235,204,143});
+        if(historical)text(recordDate(archive.records[historyIndex].endedAt)+u8"（北京时间）",17,{550,578},{160,180,195});
+        const char* tabs[]={u8"概览",u8"最终牌组",u8"持有遗物"};
+        for(int tab=0;tab<3;++tab)button((summaryTab==tab ? u8"[ ":"")+std::string(tabs[tab])+(summaryTab==tab?" ]":""),
+            {300.0f+tab*250,535},[this,tab]{if(pending)return;summaryTab=tab;summaryPage=0;redrawSummary();});
+        if(summaryTab==0) {
+            text(std::string(towerRoleName(state.role))+u8" · 到达第 "+std::to_string(std::min(5,c.floor+1))+
+                u8" 层 · 生命 "+std::to_string(state.hp)+" / "+std::to_string(state.loadout().maxHp),23,{550,470});
+            int normal=0,elite=0,boss=0;bool unknown=false;
+            for(int row=0;row<c.floor;++row) {
+                if(c.path[row]<0){unknown=true;continue;}
+                const auto type=c.node(row,c.path[row]);
+                normal+=type==Campaign::Combat;elite+=type==Campaign::Elite;boss+=type==Campaign::Boss;
+            }
+            text(u8"战斗胜利 "+std::to_string(c.victories)+u8" 场 · "+(unknown?u8"已知普通 ":u8"普通 ")+
+                std::to_string(normal)+u8" / 精英 "+std::to_string(elite)+u8" / 首领 "+std::to_string(boss),22,{550,420});
+            text(u8"最终牌组 "+std::to_string(state.deck.size())+u8" 张 · 遗物 "+std::to_string(state.relics.size())+u8" 件",22,{550,375});
+            text(u8"本局路线",24,{550,315},{235,204,143});
+            std::string route[2];
+            for(int row=0;row<=c.positionRow()&&row<5;++row) {
+                auto& line=route[row/3];if(!line.empty())line+=u8" → ";
+                line+=std::to_string(row+1)+u8"层·";
+                line+=c.path[row]<0 ? u8"未知" : std::string(nodeName(c.node(row,c.path[row])))+"("+std::to_string(c.path[row]+1)+u8"路)";
+            }
+            text(route[0],20,{550,270});text(route[1],20,{550,230});
+            if(unknown)text(u8"旧存档未记录的早期路线显示为未知。",17,{550,185},{160,180,195});
+        } else if(summaryTab==1) {
+            std::map<int,int> counts;for(int card:state.deck)++counts[card];
+            std::vector<std::pair<int,int>> entries(counts.begin(),counts.end());
+            const int pages=std::max(1,(static_cast<int>(entries.size())+4)/5);
+            summaryPage=std::max(0,std::min(summaryPage,pages-1));
+            for(int i=summaryPage*5;i<static_cast<int>(entries.size())&&i<summaryPage*5+5;++i) {
+                const auto& card=state.loadout().cards[entries[i].first];
+                text(card.name+u8" × "+std::to_string(entries[i].second)+u8"    费用 "+std::to_string(card.energyCost),23,{550,465.0f-(i%5)*53});
+            }
+            text(u8"共 "+std::to_string(state.deck.size())+u8" 张 · "+std::to_string(summaryPage+1)+" / "+std::to_string(pages),19,{550,170});
+            if(summaryPage>0)button(u8"上一页",{300,170},[this]{if(pending)return;--summaryPage;redrawSummary();});
+            if(summaryPage+1<pages)button(u8"下一页",{800,170},[this]{if(pending)return;++summaryPage;redrawSummary();});
+        } else {
+            const auto infos=state.relics.getRelicInfos();
+            if(infos.empty())text(u8"本局没有获得遗物",24,{550,370});
+            for(int i=0;i<static_cast<int>(infos.size());++i) {
+                text(infos[i].name,24,{550,465.0f-i*100},{235,204,143});
+                text(infos[i].description,20,{550,430.0f-i*100});
+            }
+        }
+        if(historical)button(u8"返回记录列表",{550,85},[this]{if(pending)return;historyIndex=-1;redrawSummary();});
+        else {
+            button(u8"开始新的挑战",{350,85},[this]{showRoleSelection();});
+            button(u8"查看冒险记录",{750,85},[this]{
+                if(pending)return;archiveResult();showingHistory=true;historyIndex=-1;historyPage=0;redrawSummary();
+            });
+            if(archiveFailed)text(u8"本局记录保存失败，请稍后重试。",17,{550,40},{255,150,130});
+        }
     }
 
     void showRoleSelection() {
@@ -190,6 +316,8 @@ private:
 
         choosingRole = false;
         showingRelics = false;
+        showingHistory = false;
+        summaryTab = summaryPage = 0;
         home = false;
 
         refresh();
@@ -698,6 +826,13 @@ private:
             {18, 23, 36, 255}
         );
 
+        if (showingHistory) {
+            if (historyIndex >= 0 && historyIndex < static_cast<int>(archive.records.size()))
+                renderSummary(archive.records[historyIndex].state, true);
+            else renderHistory();
+            return;
+        }
+
         if (choosingRole) {
             text(
                 u8"选择角色",
@@ -804,7 +939,7 @@ private:
 
             if (hasSaved) {
                 button(
-                    u8"继续游戏",
+                    runFinished(saved) ? u8"查看本局结算" : u8"继续游戏",
                     {550, 320},
                     [this] {
                         if (pending) {
@@ -848,6 +983,13 @@ private:
                 }
             );
 
+            button(u8"冒险记录 (" + std::to_string(archive.records.size()) + ")",
+                {550, 150}, [this] {
+                    if (pending) return;
+                    showingHistory = true; historyIndex = -1; historyPage = 0;
+                    redrawSummary();
+                });
+            if (archiveFailed) text(u8"记录文件读取或保存失败，原记录未覆盖", 17, {550, 95}, {255,150,130});
             return;
         }
 
@@ -891,6 +1033,11 @@ private:
 
         if (showingRelics) {
             renderRelics();
+            return;
+        }
+
+        if (runFinished(*this)) {
+            renderSummary(*this, false);
             return;
         }
 
@@ -1029,31 +1176,6 @@ private:
                     if (RunState::skipReward()) {
                         refresh();
                     }
-                }
-            );
-
-            return;
-        }
-
-        if (view == Result) {
-            text(
-                u8"登顶成功！",
-                44,
-                {550, 440},
-                {235, 204, 143}
-            );
-
-            text(
-                u8"你击败了灰烬守卫，完成本次爬塔。",
-                26,
-                {550, 350}
-            );
-
-            button(
-                u8"开始新的挑战",
-                {550, 230},
-                [this] {
-                    showRoleSelection();
                 }
             );
 
@@ -1368,6 +1490,7 @@ public:
             return false;
         }
 
+        loadArchive();
         load();
         render();
 

@@ -6,6 +6,7 @@
 #include "Relic.h"
 
 #include <algorithm>
+#include <chrono>
 #include <random>
 #include <sstream>
 #include <string>
@@ -40,6 +41,16 @@ struct RunState {
     spire::RelicManager relics;
 
     unsigned long long revision = 0;
+    unsigned long long runId = 0;
+
+    void ensureRunId() {
+        if (runId) return;
+        const auto now = std::chrono::high_resolution_clock::now().time_since_epoch().count();
+        runId = static_cast<unsigned long long>(now) ^
+            (static_cast<unsigned long long>(rng()) << 32) ^ rng();
+        if (!runId) runId = 1;
+    }
+
 
     std::vector<int> drawPile;
     std::vector<int> discard;
@@ -435,8 +446,8 @@ struct RunState {
     std::string encode() const {
         std::ostringstream s;
 
-        // 版本 7 追加路线布局与实际经过的节点。
-        const int version = 7;
+        // 版本 8 追加本局唯一编号，用于结算记录去重。
+        const int version = 8;
 
         s << "CARDTOWER " << version << ' '
           << revision << ' '
@@ -511,6 +522,7 @@ struct RunState {
         for (const auto& row : campaign.layout)
             for (auto node : row) s << int(node) << ' ';
         for (int lane : campaign.path) s << lane << ' ';
+        s << runId << ' ';
         s << "END";
         return s.str();
     }
@@ -533,7 +545,7 @@ struct RunState {
         if (!(s >> magic >> version) ||
             magic != "CARDTOWER" ||
             version < 1 ||
-            version > 7) {
+            version > 8) {
             return false;
         }
 
@@ -738,6 +750,8 @@ struct RunState {
             if (row >= 0 && row < Campaign::floors)
                 t.campaign.path[row] = t.campaign.lane;
         }
+
+        if (version >= 8 && !(s >> t.runId)) return false;
 
         if (!(s >> end) || end != "END" || !t.valid()) {
             return false;
