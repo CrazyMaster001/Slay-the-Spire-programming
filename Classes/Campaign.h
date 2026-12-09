@@ -21,8 +21,8 @@ struct Campaign {
         generated = true;
         layout[0] = {{Combat, Combat, Combat}};
         layout[1] = {{Combat, Combat, Rest}};
-        layout[2] = {{Combat, Elite, Rest}};
-        layout[3] = {{Rest, Combat, Rest}};
+        layout[2] = {{Combat, Elite, Combat}};
+        layout[3] = {{Combat, Combat, Rest}};
         layout[4] = {{Boss, Boss, Boss}};
         for (int row = 1; row < 4; ++row)
             std::shuffle(layout[row].begin(), layout[row].end(), rng);
