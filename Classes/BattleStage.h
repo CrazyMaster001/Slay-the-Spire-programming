@@ -6,7 +6,7 @@
 
 namespace battle {
 using namespace cocos2d;
-enum class Motion { Idle, Strike, Venom, Guard, Hurt, Fall };
+enum class Motion { Idle, Strike, Venom, Guard, Hurt, Fall, Rest };
 enum class Look { Knight, Herbalist, Warden, Sentry, Elite, Monarch };
 
 inline Color4F tint(unsigned rgb, float alpha = 1) {
@@ -66,7 +66,15 @@ inline void actor(Node* parent, Look look, Motion motion, bool facingLeft) {
     unsigned light=mage?0xafffd7:facingLeft?0xffdb98:0xd3efff;
     shape(body,cape,{{-14,104},{-58,75},{-85,11},{-17,26},{15,77}});
     shape(body,plate,{{-15,106},{-58,75},{-85,11},{-46,62}});
-    for(float foot : {-22.f,18.f}) {
+    if (motion==Motion::Rest) {
+        for(float knee : {46.f,21.f}) {
+            body->drawSegment({0,40},{knee,37},12,tint(dark));
+            body->drawSegment({knee,37},{knee+7,4},10,tint(dark));
+            body->drawSegment({knee+6,5},{knee+19,5},7,tint(dark));
+            body->drawSegment({knee,31},{knee+4,15},9,tint(plate));
+            body->drawSegment({knee-6,24},{knee+10,27},1.6f,tint(gold));
+        }
+    } else for(float foot : {-22.f,18.f}) {
         shape(body,dark,{{foot-9,48},{foot+12,48},{foot+18,1},{foot-16,1}});
         shape(body,plate,{{foot-12,25},{foot+10,31},{foot+11,11},{foot-12,9}});
         body->drawSegment({foot-11,24},{foot+10,29},1.5f,tint(gold));
@@ -104,7 +112,14 @@ inline void actor(Node* parent, Look look, Motion motion, bool facingLeft) {
     body->addChild(arm);
     arm->setPosition(26,75);
     arm->drawSegment({-3,5},{24,-10},10,tint(dark));
-    if (mage || look==Look::Monarch) {
+    if (motion==Motion::Rest) {
+        arm->drawSegment({24,-10},{48,0},8,tint(plate));
+        arm->drawDot({51,1},8,tint(gold));
+        arm->runAction(RepeatForever::create(Sequence::create(
+            RotateTo::create(1.1f,-8),RotateTo::create(1.2f,4),nullptr)));
+        head->runAction(RepeatForever::create(Sequence::create(
+            RotateTo::create(1.4f,12),RotateTo::create(1.7f,0),nullptr)));
+    } else if (mage || look==Look::Monarch) {
         arm->drawSegment({18,-58},{33,36},3,tint(gold));
         arm->drawCircle({34,44},15,0,18,false,tint(gold));
         gem(arm,{34,44},12,trim);

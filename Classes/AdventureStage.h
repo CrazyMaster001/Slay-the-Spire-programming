@@ -251,4 +251,130 @@ inline void valley(Node* scene,const Campaign& route, int maximum, size_t cards)
     caption(scene,u8"牌组  "+std::to_string(cards)+u8" 张     胜利  "+std::to_string(route.victories)+u8" 场",20,{351,31},0xc5d3e7);
     caption(scene,u8"点击金色路标前进   →",21,{927,31},0xffd382);
 }
+
+inline void tent(DrawNode* ink) {
+    shape(ink,0x7d3841,{{722,253},{811,413},{945,388},{1022,247}});
+    shape(ink,0xb55443,{{811,413},{945,388},{971,329},{861,324}});
+    shape(ink,0xe88148,{{700,251},{811,413},{909,234}});
+    shape(ink,0x3b2032,{{726,248},{810,397},{881,239}});
+    shape(ink,0x99463a,{{737,248},{807,371},{853,242}});
+    shape(ink,0xffb65a,{{737,248},{777,316},{799,244}});
+    shape(ink,0x5b2b3e,{{810,397},{881,239},{852,242},{808,313}});
+    for(int index=0;index<5;++index){
+        float along=index*19.f;
+        ink->drawTriangle({831+along,376},{848+along,373},{853+along,355},tint(0xffbe6f));
+    }
+    ink->drawSegment({805,424},{921,220},3,tint(0x3d2731));
+    ink->drawSegment({816,426},{690,228},3,tint(0x733b32));
+    ink->drawSegment({810,414},{655,228},1,tint(0xf7a759));
+    ink->drawSegment({660,239},{652,219},3,tint(0x47242e));
+    ink->drawSegment({735,273},{735,317},1,tint(0x241b29));
+    ink->drawSolidRect({725,253},{745,281},tint(0x402335));
+    ink->drawSolidRect({728,258},{742,277},tint(0xffdf86));
+    halo(ink,{735,267},46,0xffae3e,.06f);
+}
+
+inline void flame(Node* scene,Vec2 foot,float height,float bend,unsigned shade,float period) {
+    auto fire=brush(scene,foot,2);
+    auto at=[=](float along,float up){return Vec2(along*height+bend*up,up*height);};
+    shape(fire,shade,{at(-.25f,.24f),at(0,0),at(.26f,.15f),at(.18f,.48f),at(-.08f,.66f)});
+    shape(fire,shade,{at(-.08f,.3f),at(.18f,.48f),at(-.04f,1),at(-.09f,.61f)});
+    fire->runAction(RepeatForever::create(Sequence::create(
+        ScaleTo::create(period,1.12f,.72f),ScaleTo::create(period*.74f,.92f,1.05f),
+        ScaleTo::create(period*.8f,1,.9f),ScaleTo::create(period,1,1),nullptr)));
+    fire->runAction(RepeatForever::create(Sequence::create(
+        RotateTo::create(period*1.3f,6),RotateTo::create(period*1.7f,-7),nullptr)));
+}
+
+inline void campfire(Node* scene) {
+    auto light=brush(scene,{550,259},1);
+    light->setName("firelight");
+    halo(light,{},234,0xff6722,.05f);
+    halo(light,{0,-52},199,0xff902d,.065f,.27f);
+    pulse(light,.31f,1.075f);
+    auto ink=brush(scene,{550,223},2);
+    for(int index=0;index<12;++index) {
+        float angle=index*.5236f;
+        Vec2 spot(104*std::cos(angle),25*std::sin(angle)-14);
+        ink->drawSolidCircle(spot,20,0,7,1,.72f,tint(0x352135));
+        ink->drawSolidCircle(spot+Vec2(0,6),19,0,7,1,.55f,tint(0x965044));
+    }
+    for(float side:{1.f,-1.f}) {
+        Vec2 end(side*65,-16);
+        ink->drawSegment({-side*57,12},end,13,tint(0x522534));
+        ink->drawDot(end,11,tint(0xd26c39));
+        ink->drawDot(end,6,tint(0x873337));
+    }
+    flame(scene,{518,219},102,-15,0xf65022,.22f);
+    flame(scene,{556,215},147,15,0xff6825,.19f);
+    flame(scene,{589,220},86,8,0xff8b27,.27f);
+    flame(scene,{548,215},115,-11,0xffb12c,.17f);
+    flame(scene,{569,217},80,6,0xffda55,.225f);
+    flame(scene,{540,215},64,8,0xfff4a3,.24f);
+    for(int index=0;index<34;++index) {
+        Vec2 start(513.f+index*17%78,254.f+index*7%46);
+        auto spark=brush(scene,start,3);
+        gem(spark,{},2.f+index%4,index%2?0xffad38:0xffeea1);
+        float duration=1.3f+index*.037f;
+        spark->runAction(RepeatForever::create(Sequence::create(
+            DelayTime::create(index*.065f),
+            Spawn::create(MoveBy::create(duration,{-51.f+index*23%127,103.f+index*13%115}),
+                          ScaleTo::create(duration,.05f),nullptr),
+            Place::create(start),ScaleTo::create(.01f,1),nullptr)));
+    }
+}
+
+inline void campsite(Node* scene,TowerRole role,int current,int maximum,int heal) {
+    sky(scene,true);
+    heading(scene,u8"松林营火",u8"休整一晚，明日再出发");
+    auto ink=brush(scene);
+    for(int index=0;index<10;++index) {
+        float side=index%2?1.f:-1.f;
+        pine(ink,{550+side*(544-index*26),195},444.f-index*29,0x0d1c30,0x193246);
+    }
+    shape(ink,0x171729,{{0,0},{0,280},{550,238},{1100,270},{1100,0}});
+    halo(ink,{548,221},510,0x9c4839,.091f,.23f);
+    for(int index=0;index<100;++index) {
+        Vec2 base(index*247%1087+5.f,117.f+index*41%119);
+        ink->drawSegment(base,base+Vec2(3.f+index%13,2),1.3f,tint(0xee8050,.22f));
+    }
+    tent(ink);
+    for(int index=0;index<2;++index){
+        Vec2 end(345.f+index*9,217.f+index*25);
+        ink->drawSegment({133,end.y+4},end,19,tint(0x392030));
+        ink->drawSegment({136,end.y+12},end+Vec2(0,12),3,tint(0x8b4541));
+        ink->drawDot(end,18,tint(0xbc6243));
+        ink->drawDot(end,12,tint(0x703436));
+    }
+    for(int index=0;index<14;++index)
+        pine(ink,{index%2?1090.f-index*12:12.f+index*12,70},
+             230.f-index*13,0x0b1220,0x112031);
+    battle::actor(scene,role==TowerRole::Alchemist?battle::Look::Herbalist:battle::Look::Knight,
+                  battle::Motion::Rest,false);
+    auto hero=scene->getChildByName("hero");
+    hero->setPosition(309,210);
+    hero->setScale(1.16f);
+    hero->runAction(RepeatForever::create(Sequence::create(
+        EaseSineInOut::create(RotateTo::create(1.8f,6)),
+        EaseSineInOut::create(RotateTo::create(1.8f,1)),nullptr)));
+    campfire(scene);
+    auto bar=brush(scene,{550,79},2);
+    shape(bar,0xffd280,{{-161,0},{-139,32},{139,32},{161,0},{139,-32},{-139,-32}});
+    shape(bar,0x743926,{{-156,0},{-137,29},{137,29},{156,0},{137,-29},{-137,-29}});
+    gem(bar,{-130,0},8,0xffcf78);
+    gem(bar,{130,0},8,0xffcf78);
+    caption(scene,u8"生命  "+std::to_string(current)+" / "+std::to_string(maximum),22,{550,151})->setName("health");
+    bar->drawSolidRect({-128,45},{128,53},tint(0x472e3e));
+    float fill=-128+256.f*current/maximum;
+    bar->drawSolidRect({-128,45},{fill,53},tint(0x54ccac));
+    if(heal>0) {
+        bar->drawSolidRect({fill,45},{fill+256.f*heal/maximum,53},tint(0xffcc77));
+        auto recovery=brush(scene,{550+fill,124},2);
+        recovery->setName("recovery");
+        recovery->drawSolidRect({0,0},{256.f*heal/maximum,8},tint(0x54ccac));
+        recovery->setScaleX(0);
+    }
+    auto prompt=caption(scene,heal>0?u8"休息  ·  恢复 "+std::to_string(heal)+u8" 生命":u8"满血  ·  继续前进",23,{550,79});
+    prompt->setName("restCaption");
+}
 }

@@ -463,6 +463,30 @@ private:
         }
     }
 
+    void renderCamp() {
+        const int maximum=loadout().maxHp;
+        Campaign preview=campaign;
+        preview.rest(maximum);
+        const int heal=preview.hp-campaign.hp;
+        trail::campsite(this,role,campaign.hp,maximum,heal);
+        trail::hotspot(this,{550,79},{312,64},"rest",[this,maximum,heal] {
+            if(pending || view!=Camp || !campaign.rest(maximum)) return;
+            pending=true;
+            hp=campaign.hp;
+            view=Map;
+            persist();
+            static_cast<Label*>(getChildByName("restCaption"))->setString(u8"整装出发");
+            static_cast<Label*>(getChildByName("health"))->setString(
+                u8"生命  "+std::to_string(hp)+" / "+std::to_string(maximum));
+            if(auto recovery=getChildByName("recovery"))
+                recovery->runAction(ScaleTo::create(.55f,1,1));
+            auto gain=trail::caption(this,heal>0?u8"生命 +"+std::to_string(heal):u8"精力充沛",
+                                     30,{320,435},0x8fffd2);
+            gain->runAction(MoveBy::create(.85f,{0,48}));
+            scheduleOnce([this](float){render();pending=false;},1.05f,"leaveCamp");
+        });
+    }
+
     void startTurn() {
         beginPlayerTurn();
 
@@ -1024,40 +1048,7 @@ private:
         }
 
         if (view == Camp) {
-            text(
-                u8"营火 · 休息",
-                36,
-                {550, 510},
-                {235, 204, 143}
-            );
-
-            text(
-                u8"当前生命 " +
-                std::to_string(campaign.hp) +
-                " / " +
-                std::to_string(loadout().maxHp),
-                27,
-                {550, 400}
-            );
-
-            text(
-                u8"休息恢复 20 点生命，每处营火只能使用一次。",
-                23,
-                {550, 340}
-            );
-
-            button(
-                u8"休息并继续爬塔",
-                {550, 230},
-                [this] {
-                    if (!pending &&
-                        campaign.rest(loadout().maxHp)) {
-                        view = Map;
-                        refresh();
-                    }
-                }
-            );
-
+            renderCamp();
             return;
         }
 
