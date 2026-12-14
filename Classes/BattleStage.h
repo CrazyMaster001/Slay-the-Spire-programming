@@ -154,4 +154,40 @@ inline void actor(Node* parent, Look look, Motion motion, bool facingLeft) {
         arm->runAction(Sequence::create(MoveBy::create(.11f,{14,11}),MoveBy::create(.21f,{-14,-11}),nullptr));
     }
 }
+
+inline Node* cardFace(const spire::CardDefinition& card, bool affordable) {
+    auto face=Node::create();
+    face->setContentSize({170,166});
+    face->setAnchorPoint({.5f,.5f});
+    auto ink=DrawNode::create();
+    face->addChild(ink);
+    unsigned accent=card.poison?0x8ee1ac:card.damage?0xffa378:0x8dd6fc;
+    unsigned fill=card.poison?0x1e453e:card.damage?0x582e39:0x203d5a;
+    shape(ink,affordable?accent:0x646779,{{0,8},{8,0},{162,0},{170,8},{170,158},{162,166},{8,166},{0,158}});
+    shape(ink,affordable?fill:0x272936,{{2,9},{9,2},{161,2},{168,9},{168,157},{161,164},{9,164},{2,157}});
+    ink->drawSolidCircle({22,144},16,0,24,tint(0x101828));
+    ink->drawCircle({85,87},29,0,32,false,tint(accent,.6f));
+    if(card.poison) {
+        shape(ink,accent,{{85,110},{99,86},{94,73},{76,73},{71,86}});
+        ink->drawDot({80,82},3,tint(fill));
+    } else if(card.damage) {
+        shape(ink,accent,{{65,67},{79,94},{105,108},{90,81}});
+        ink->drawSegment({69,98},{97,70},2,tint(accent));
+    } else {
+        shape(ink,accent,{{68,99},{85,106},{102,99},{99,80},{85,67},{71,80}});
+        gem(ink,{85,88},11,fill);
+    }
+    auto label=[face](const std::string& str, Vec2 at, int size) {
+        auto line=Label::createWithSystemFont(str,uiFontName(),static_cast<float>(size));
+        line->setPosition(at);face->addChild(line,1);
+    };
+    label(std::to_string(card.energyCost),{22,144},21);
+    label(card.name,{92,140},22);
+    std::string effect;
+    if(card.damage) effect=u8"伤害 "+std::to_string(card.damage);
+    if(card.block) effect+=u8" 格挡 "+std::to_string(card.block);
+    if(card.poison) effect+=u8" 中毒 "+std::to_string(card.poison);
+    label(effect,{85,30},effect.size()>15?17:21);
+    return face;
+}
 }

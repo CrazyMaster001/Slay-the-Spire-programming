@@ -34,6 +34,8 @@ private:
     bool pending = false;
     battle::Motion heroMotion = battle::Motion::Idle;
     battle::Motion enemyMotion = battle::Motion::Idle;
+    Vec2 dragStart;
+    bool movedCard = false;
     bool choosingRole = false;
     bool showingRelics = false;
     bool showingLog = false;
@@ -48,7 +50,7 @@ private:
     std::vector<Feedback> feedback;
 
     std::string message =
-        u8"点击手牌出牌，然后结束回合。";
+        u8"拖到目标松手出牌，拖回手牌区取消。";
 
     Label* text(
         const std::string& value,
@@ -441,7 +443,7 @@ private:
         beginFight();
         startTurn();
 
-        message = u8"点击手牌出牌，然后结束回合。";
+        message = u8"拖到目标松手出牌，拖回手牌区取消。";
         view = Fight;
 
         refresh();
@@ -556,6 +558,82 @@ private:
 
         updateEnemyIntent();
         drawCards(5);
+    }
+
+    std::string cardPreview(int index) const {
+        RunState copy = static_cast<const RunState&>(*this);
+        spire::AttackResult result{};
+        std::string reason;
+        if (!copy.playHandCard(index,result,reason)) return reason;
+        std::string preview;
+        if (copy.enemy!=enemy) preview+=u8"敌方生命 -"+std::to_string(enemy-copy.enemy);
+        if (copy.enemyBlock<enemyBlock) preview+=u8"  破盾 "+std::to_string(enemyBlock-copy.enemyBlock);
+        if (copy.block!=block) preview+=u8"  我方格挡 +"+std::to_string(copy.block-block);
+        if (copy.enemyPoison!=enemyPoison) preview+=u8"  毒层 "+std::to_string(enemyPoison)+u8" → "+std::to_string(copy.enemyPoison);
+        return preview;
+    }
+
+    void attachCard(int index, const spire::CardDefinition& card, Vec2 origin) {
+        auto face=battle::cardFace(card,card.energyCost<=energy);
+        face->setName("hand-"+std::to_string(index));
+        face->setPosition(origin);
+        addChild(face,4);
+        const bool offensive=card.damage>0 || card.poison>0;
+        const Rect target(offensive?715.f:80.f,348,300,270);
+        auto glow=DrawNode::create();
+        glow->setVisible(false);
+        addChild(glow,5);
+        auto hint=static_cast<Label*>(getChildByName("battleHint"));
+        auto listen=EventListenerTouchOneByOne::create();
+        listen->setSwallowTouches(true);
+        listen->onTouchBegan=[=](Touch* touch, Event*) {
+            if(pending || !face->getBoundingBox().containsPoint(convertToNodeSpace(touch->getLocation()))) return false;
+            std::string reason;
+            if(!canPlayCard(index,reason)) {
+                hint->setString(reason);
+                return false;
+            }
+            pending=true;
+            movedCard=false;
+            dragStart=convertToNodeSpace(touch->getLocation());
+            face->stopAllActions();
+            face->setPosition(origin);
+            face->setLocalZOrder(7);
+            face->setScale(1.08f);
+            glow->setVisible(true);
+            glow->clear();
+            glow->drawRect(target.origin,target.origin+Vec2(300,270),battle::tint(0xffcc7c));
+            hint->setString((offensive?u8"拖到敌人  ·  ":u8"拖到自己  ·  ")+cardPreview(index));
+            return true;
+        };
+        listen->onTouchMoved=[=](Touch* touch,Event*) {
+            const Vec2 point=convertToNodeSpace(touch->getLocation());
+            if(point.distance(dragStart)>10) movedCard=true;
+            if(!movedCard) return;
+            face->setPosition(point+Vec2(0,-44));
+            face->setScale(.76f);
+            const bool matched=target.containsPoint(point);
+            glow->clear();
+            if(matched) glow->drawSolidRect(target.origin,target.origin+Vec2(300,270),battle::tint(0x6aface,.14f));
+            glow->drawRect(target.origin,target.origin+Vec2(300,270),battle::tint(matched?0x7bffcb:0xffcc7c));
+        };
+        auto finish=[=](Touch* touch,bool cancel) {
+            const Vec2 point=convertToNodeSpace(touch->getLocation());
+            const bool tap=!movedCard && point.distance(dragStart)<=10;
+            glow->setVisible(false);
+            face->setLocalZOrder(4);
+            pending=false;
+            if(!cancel && (tap || target.containsPoint(point))) {
+                play(index);
+                return;
+            }
+            hint->setString(cancel || point.y<300?u8"已取消出牌":u8"目标不对，卡牌已收回");
+            face->runAction(Spawn::create(EaseSineOut::create(MoveTo::create(.15f,origin)),
+                                          ScaleTo::create(.15f,1),nullptr));
+        };
+        listen->onTouchEnded=[finish](Touch* touch,Event*) {finish(touch,false);};
+        listen->onTouchCancelled=[finish](Touch* touch,Event*) {finish(touch,true);};
+        getEventDispatcher()->addEventListenerWithSceneGraphPriority(listen,face);
     }
 
     void play(int index) {
@@ -1261,49 +1339,7 @@ private:
                 const float x = left + i * 194.0f;
                 const auto& card = loadout().cards[hand[i]];
 
-                const auto color =
-                    card.damage
-                        ? Color4B(112, 51, 56, 255)
-                        : card.block
-                            ? Color4B(40, 79, 107, 255)
-                            : Color4B(48, 79, 48, 255);
-
-                panel(
-                    {x - 85, 80},
-                    {170, 160},
-                    color
-                );
-
-                std::string title =
-                    card.name +
-                    u8" · " +
-                    std::to_string(card.energyCost);
-
-                if (card.damage) {
-                    title +=
-                        u8"\n伤害 " +
-                        std::to_string(card.damage);
-                }
-
-                if (card.block) {
-                    title +=
-                        u8"\n格挡 " +
-                        std::to_string(card.block);
-                }
-
-                if (card.poison) {
-                    title +=
-                        u8"\n中毒 " +
-                        std::to_string(card.poison);
-                }
-
-                button(
-                    title,
-                    {x, 166},
-                    [this, i] {
-                        play(i);
-                    }
-                );
+                attachCard(i,card,{x,159});
             }
 
             button(
@@ -1361,7 +1397,7 @@ private:
         }
 
         text(
-            u8"每回合抽 5 张牌，恢复能量。",
+            u8"攻击和毒牌拖到敌人，防御拖到自己。也可点牌。",
             18,
             {480, 40},
             {164, 175, 195}
