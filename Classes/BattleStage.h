@@ -1,0 +1,157 @@
+#pragma once
+#include "cocos2d.h"
+#include "UIFont.h"
+#include "TowerRoles.h"
+#include <initializer_list>
+
+namespace battle {
+using namespace cocos2d;
+enum class Motion { Idle, Strike, Venom, Guard, Hurt, Fall };
+enum class Look { Knight, Herbalist, Warden, Sentry, Elite, Monarch };
+
+inline Color4F tint(unsigned rgb, float alpha = 1) {
+    return Color4F(((rgb >> 16) & 255) / 255.f, ((rgb >> 8) & 255) / 255.f,
+                   (rgb & 255) / 255.f, alpha);
+}
+
+inline void shape(DrawNode* ink, unsigned color, std::initializer_list<Vec2> vertices) {
+    ink->drawSolidPoly(vertices.begin(), static_cast<unsigned>(vertices.size()), tint(color));
+}
+
+inline void gem(DrawNode* ink, Vec2 center, float radius, unsigned color) {
+    shape(ink, color, {center+Vec2(0,radius), center+Vec2(radius*.62f,0),
+                       center-Vec2(0,radius), center-Vec2(radius*.62f,0)});
+}
+
+inline void backdrop(Node* parent) {
+    auto ink = DrawNode::create();
+    parent->addChild(ink);
+    ink->drawSolidRect({0,302},{1100,616},tint(0x192334));
+    for (float center : {230.f,865.f}) {
+        for (int ring = 0; ring < 5; ++ring)
+            ink->drawSolidCircle({center,463},145.f-ring*19,0,60,
+                tint(center<550 ? 0x70d6ed : 0xe88162,.045f));
+        for (float radius : {107.f,114.f})
+            ink->drawCircle({center,463},radius,0,64,false,tint(0xc5ab7e,.4f));
+        for (float side : {-1.f,1.f}) {
+            float pillar=center+side*167;
+            ink->drawSolidRect({pillar-12,346},{pillar+12,615},tint(0x121c2b));
+            ink->drawSegment({pillar,363},{pillar,600},1,tint(0x374358));
+            gem(ink,{pillar,486},8,0xc5ab7e);
+        }
+        ink->drawSolidCircle({center,399},90,0,50,1,.13f,tint(0x090f19,.8f));
+    }
+    ink->drawSolidRect({0,302},{1100,346},tint(0x101725));
+    ink->drawSegment({0,301},{1100,301},1,tint(0x786145));
+    for(int index=0;index<55;++index) {
+        Vec2 pos(16.f+(index*137)%1060,354.f+(index*79)%244);
+        ink->drawDot(pos,index%4 ? 1.f : 2.f,tint(0xffd194,.38f));
+    }
+}
+
+inline void actor(Node* parent, Look look, Motion motion, bool facingLeft) {
+    auto root = Node::create();
+    root->setPosition(facingLeft?865.f:230.f,399);
+    root->setScaleX(facingLeft ? -1.f : 1.f);
+    root->setName(facingLeft ? "enemy" : "hero");
+    parent->addChild(root,1);
+    auto body = DrawNode::create();
+    root->addChild(body);
+    bool mage=look==Look::Herbalist;
+    bool crown=look==Look::Monarch || look==Look::Elite;
+    unsigned dark=0x101424, gold=0xf0c584;
+    unsigned cape=mage?0x265761:facingLeft?0x7e3045:0x23436c;
+    unsigned trim=mage?0x59e3ae:facingLeft?0xfe805a:0x7ed7f6;
+    unsigned plate=mage?0x3f8482:facingLeft?0x964756:0x40769a;
+    unsigned light=mage?0xafffd7:facingLeft?0xffdb98:0xd3efff;
+    shape(body,cape,{{-14,104},{-58,75},{-85,11},{-17,26},{15,77}});
+    shape(body,plate,{{-15,106},{-58,75},{-85,11},{-46,62}});
+    for(float foot : {-22.f,18.f}) {
+        shape(body,dark,{{foot-9,48},{foot+12,48},{foot+18,1},{foot-16,1}});
+        shape(body,plate,{{foot-12,25},{foot+10,31},{foot+11,11},{foot-12,9}});
+        body->drawSegment({foot-11,24},{foot+10,29},1.5f,tint(gold));
+    }
+    shape(body,dark,{{-36,91},{2,110},{33,91},{44,26},{-44,22}});
+    shape(body,plate,{{-36,93},{-6,99},{25,89},{12,54},{-24,54}});
+    shape(body,cape,{{-23,54},{15,54},{39,17},{-44,29}});
+    shape(body,gold,{{-26,55},{18,55},{20,50},{-28,49}});
+    gem(body,{1,74},14,gold);
+    gem(body,{1,74},9,trim);
+    auto head=DrawNode::create();
+    body->addChild(head);
+    head->setPosition(3,102);
+    if (mage) {
+        shape(head,plate,{{-37,-8},{-34,29},{-9,58},{25,34},{36,-5}});
+        shape(head,trim,{{-34,29},{-9,58},{25,34},{-9,49}});
+    } else {
+        if (!facingLeft) {
+            shape(head,trim,{{-7,36},{-23,56},{-61,55},{-44,41}});
+            shape(head,cape,{{-61,55},{-44,41},{-73,25}});
+        }
+        shape(head,plate,{{-31,-2},{-30,32},{-3,48},{29,35},{34,-2}});
+        shape(head,light,{{-30,32},{-3,48},{29,35},{-4,41}});
+        if(facingLeft) {
+            for(float side : {-1.f,1.f})
+                shape(head,crown?gold:trim,{{side*17,32},{side*45,57},{side*36,24},{side*21,14}});
+            if(crown) gem(head,{0,43},19,look==Look::Monarch?gold:trim);
+        }
+    }
+    shape(head,dark,{{-19,23},{9,30},{32,22},{28,-5},{6,-17},{-16,-4}});
+    for(float eye : {1.f,21.f}) head->drawSegment({eye,12},{eye+4,11},2.7f,tint(light));
+    shape(head,cape,{{-32,4},{7,-5},{31,0},{14,-20},{-21,-15}});
+    head->drawSegment({-30,4},{7,-5},1.6f,tint(trim));
+    auto arm=DrawNode::create();
+    body->addChild(arm);
+    arm->setPosition(26,75);
+    arm->drawSegment({-3,5},{24,-10},10,tint(dark));
+    if (mage || look==Look::Monarch) {
+        arm->drawSegment({18,-58},{33,36},3,tint(gold));
+        arm->drawCircle({34,44},15,0,18,false,tint(gold));
+        gem(arm,{34,44},12,trim);
+    } else if (look==Look::Sentry || !facingLeft) {
+        shape(arm,gold,{{-5,8},{23,21},{52,8},{45,-25},{23,-42},{0,-26}});
+        shape(arm,cape,{{0,5},{23,16},{47,5},{40,-23},{23,-36},{5,-24}});
+        gem(arm,{23,-8},18,trim);
+        gem(arm,{23,-8},10,light);
+    } else {
+        arm->drawSolidCircle({25,-7},18,0,8,tint(plate));
+        gem(arm,{25,-7},13,light);
+        for(float offset : {-15.f,-3.f,9.f}) shape(arm,gold,{{37,offset},{61,offset+9},{38,offset-6}});
+    }
+    if (motion==Motion::Fall) {
+        body->runAction(Sequence::create(DelayTime::create(.12f),Spawn::create(
+            RotateTo::create(.3f,-63), ScaleTo::create(.3f,.69f),nullptr),nullptr));
+        return;
+    }
+    float period=facingLeft?.97f:.79f;
+    head->runAction(RepeatForever::create(Sequence::create(
+        EaseSineInOut::create(MoveBy::create(period,{0,4})),
+        EaseSineInOut::create(MoveBy::create(period,{0,-4})),nullptr)));
+    body->runAction(RepeatForever::create(Sequence::create(
+        ScaleTo::create(period,1,1.025f),ScaleTo::create(period,1),nullptr)));
+    if (motion==Motion::Strike || motion==Motion::Venom) {
+        body->runAction(Sequence::create(MoveBy::create(.06f,{-9,0}),
+            MoveBy::create(.09f,{67,5}),EaseSineOut::create(MoveBy::create(.22f,{-58,-5})),nullptr));
+        arm->runAction(Sequence::create(RotateTo::create(.06f,-29),RotateTo::create(.09f,34),
+            RotateTo::create(.22f,0),nullptr));
+        auto flare=DrawNode::create();
+        root->addChild(flare,3);
+        flare->setPosition(61,87);
+        unsigned hue=motion==Motion::Venom?0x95fdb0:trim;
+        for(int index=0;index<6;++index) flare->drawDot({-12.f*index,0},10.f-1.4f*index,tint(hue,.85f));
+        flare->runAction(Sequence::create(MoveBy::create(.16f,{551,0}),RemoveSelf::create(),nullptr));
+    } else if (motion==Motion::Hurt) {
+        body->runAction(Sequence::create(DelayTime::create(.14f),MoveBy::create(.06f,{-18,3}),
+            MoveBy::create(.14f,{18,-3}),nullptr));
+    } else if (motion==Motion::Guard) {
+        auto ring=DrawNode::create();
+        ring->setPosition(0,80);
+        root->addChild(ring,2);
+        ring->drawSolidCircle(Vec2::ZERO,86,0,32,tint(trim,.19f));
+        ring->drawCircle(Vec2::ZERO,86,0,32,false,tint(light));
+        ring->setScale(.35f);
+        ring->runAction(Sequence::create(ScaleTo::create(.16f,1.12f),ScaleTo::create(.17f,1),RemoveSelf::create(),nullptr));
+        arm->runAction(Sequence::create(MoveBy::create(.11f,{14,11}),MoveBy::create(.21f,{-14,-11}),nullptr));
+    }
+}
+}

@@ -4,6 +4,7 @@
 #include "RunArchive.h"
 #include <map>
 #include "UIFont.h"
+#include "BattleStage.h"
 
 #include <algorithm>
 #include <functional>
@@ -31,6 +32,8 @@ private:
 
 
     bool pending = false;
+    battle::Motion heroMotion = battle::Motion::Idle;
+    battle::Motion enemyMotion = battle::Motion::Idle;
     bool choosingRole = false;
     bool showingRelics = false;
     bool showingLog = false;
@@ -358,19 +361,6 @@ private:
                         )
                     );
 
-                    auto target = getChildByTag(
-                        effect.position.x < 550 ? 10 : 11
-                    );
-
-                    if (target) {
-                        target->runAction(
-                            Sequence::create(
-                                ScaleTo::create(.08f, 1.04f),
-                                ScaleTo::create(.12f, 1),
-                                nullptr
-                            )
-                        );
-                    }
                 }
 
                 feedback.clear();
@@ -380,7 +370,7 @@ private:
                         [this](float) {
                             pending = false;
                         },
-                        .22f,
+                        .38f,
                         "unlock"
                     );
                 } else {
@@ -581,6 +571,9 @@ private:
         const auto card = loadout().cards[hand[index]];
         if (!playHandCard(index, result, reason)) return;
 
+        heroMotion=card.poison ? battle::Motion::Venom : card.damage ? battle::Motion::Strike : battle::Motion::Guard;
+        if(card.damage || card.poison) enemyMotion=battle::Motion::Hurt;
+
         message = u8"使用" + card.name;
 
         if (card.damage) {
@@ -692,6 +685,8 @@ private:
         const auto action = intent;
         const auto description = intentText();
         const int damage = resolveEnemy();
+        enemyMotion=action.hits ? battle::Motion::Strike : battle::Motion::Guard;
+        if(action.hits) heroMotion=damage ? battle::Motion::Hurt : battle::Motion::Guard;
 
         discard.insert(
             discard.end(),
@@ -1176,126 +1171,29 @@ private:
             return;
         }
 
-        // 战斗界面。
-        panel(
-            {0, 300},
-            {1100, 2},
-            {89, 101, 125, 255}
-        );
-
-        text(
-            u8"灰烬之塔",
-            36,
-            {155, 650},
-            {235, 204, 143}
-        );
-
-        text(
-            u8"第 " +
-            std::to_string(campaign.floor + 1) +
-            u8" 层 · " +
-            nodeName(campaign.current),
-            20,
-            {850, 650},
-            {164, 175, 195}
-        );
-
-        panel(
-            {140, 360},
-            {180, 200},
-            {40, 78, 100, 255}
-        )->setTag(10);
-
-        panel(
-            {775, 360},
-            {180, 200},
-            {105, 46, 58, 255}
-        )->setTag(11);
-
-        panel(
-            {140, 565},
-            {180, 8},
-            {60, 60, 70, 255}
-        );
-
-        panel(
-            {140, 565},
-            {180.0f * hp / loadout().maxHp, 8},
-            {90, 185, 140, 255}
-        );
-
-        panel(
-            {775, 565},
-            {180, 8},
-            {60, 60, 70, 255}
-        );
-
-        panel(
-            {775, 565},
-            {180.0f * enemy / campaign.enemyHp(), 8},
-            {210, 95, 95, 255}
-        );
-
-        text(towerRoleName(role), 32, {230, 490});
-
-        text(
-            enemyName(),
-            32,
-            {865, 490}
-        );
-
-        text(
-            u8"生命 " +
-            std::to_string(hp) +
-            " / " +
-            std::to_string(loadout().maxHp),
-            24,
-            {230, 430}
-        );
-
-        text(
-            u8"格挡 " + std::to_string(block),
-            22,
-            {230, 390},
-            {122, 204, 240}
-        );
-
-        text(
-            u8"生命 " +
-            std::to_string(enemy) +
-            " / " +
-            std::to_string(campaign.enemyHp()),
-            24,
-            {865, 450}
-        );
-
-        text(
-            u8"格挡 " +
-            std::to_string(enemyBlock) +
-            u8" · 力量 " +
-            std::to_string(enemyStrength) +
-            u8" · 毒 " +
-            std::to_string(enemyPoison),
-            18,
-            {865, 415},
-            {155, 200, 240}
-        );
-
-        text(
-            enemy > 0
-                ? u8"意图：" + intentText()
-                : u8"已击败",
-            20,
-            {865, 375},
-            {255, 190, 150}
-        );
-
-        text(
-            message,
-            22,
-            {550, 330},
-            {235, 204, 143}
-        );
+        battle::backdrop(this);
+        text(u8"第 " + std::to_string(campaign.floor+1) + u8" 层  /  " + nodeName(campaign.current),
+             20,{550,640},{235,204,143});
+        using battle::Look;
+        using battle::Motion;
+        const auto opponent=campaign.current==Campaign::Boss ? Look::Monarch :
+            campaign.current==Campaign::Elite ? Look::Elite : enemyVariant ? Look::Sentry : Look::Warden;
+        battle::actor(this,role==TowerRole::Alchemist?Look::Herbalist:Look::Knight,
+                      hp>0?heroMotion:Motion::Fall,false);
+        battle::actor(this,opponent,enemy>0?enemyMotion:Motion::Fall,true);
+        heroMotion=enemyMotion=Motion::Idle;
+        const auto meter=[this](float center,const std::string& name,int health,int maximum,Color4B color) {
+            text(name+"   "+std::to_string(health)+" / "+std::to_string(maximum),22,{center,605});
+            panel({center-124,580},{248,8},{54,60,76,255});
+            if(health>0) panel({center-124,580},{248.f*health/maximum,8},color);
+        };
+        meter(230,towerRoleName(role),hp,loadout().maxHp,{96,203,181,255});
+        meter(865,enemyName(),enemy,campaign.enemyHp(),{239,118,106,255});
+        text(u8"格挡 "+std::to_string(block),20,{230,371},{147,212,248});
+        text(u8"格挡 "+std::to_string(enemyBlock)+u8"    力量 "+std::to_string(enemyStrength)+
+             u8"    毒 "+std::to_string(enemyPoison),19,{865,371},{236,194,163});
+        text(enemy>0?u8"敌方意图  "+intentText():u8"已击败",20,{550,393},{255,185,138});
+        text(message,20,{550,324},{235,204,143})->setName("battleHint");
 
         if (!log.empty()) {
             text(
@@ -1305,7 +1203,7 @@ private:
                 {110, 124, 146}
             );
 
-            const int shown = 4;
+            const int shown = 3;
             const int first = std::max(
                 0,
                 static_cast<int>(log.size()) - shown
@@ -1317,14 +1215,12 @@ private:
                  i < static_cast<int>(log.size());
                  ++i) {
 
-                text(
-                    log[i],
-                    15,
-                    {550, y},
-                    {150, 166, 188}
-                );
-
-                y -= 20.0f;
+                const auto prefix = log[i].find(']');
+                auto line = text(prefix == std::string::npos ? log[i] : log[i].substr(prefix+1),
+                                 17, {550, y}, {179, 194, 211});
+                if (line->getContentSize().width > 314)
+                    line->setScale(314 / line->getContentSize().width);
+                y -= 26.0f;
             }
         }
 
