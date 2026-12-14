@@ -3,6 +3,8 @@
 #include "MapMenuScene.h"
 #include "UIFont.h"
 #include "ui/CocosGUI.h"
+void startBackgroundMusic();
+void showMusicSettings();
 
 USING_NS_CC;
 
@@ -131,6 +133,44 @@ bool HelloWorld::init()
     });
 
     this->addChild(button, 2);
+
+    const float centerX = origin.x + visibleSize.width / 2.0f;
+
+    const float chooseCenterY =
+        origin.y + visibleSize.height / 3.5f;
+    const float chooseHalfHeight = 80.0f / 2.0f;
+
+    const float musicHeight = 80.0f;
+    const float musicHalfHeight = musicHeight / 2.0f;
+    const float gap = 6.0f;          // 两个按钮之间的空隙
+
+    float musicCenterY =
+        chooseCenterY - chooseHalfHeight - gap - musicHalfHeight;
+
+    // 下边缘至少留 4 像素，避免贴到屏幕最底部。
+    const float minCenterY = origin.y + musicHalfHeight + 4.0f;
+    if (musicCenterY < minCenterY) {
+        musicCenterY = minCenterY;
+    }
+
+    auto musicButton = ui::Button::create("Button-01-ChooseMap.png");
+
+    musicButton->setTitleFontName(uiFontName());
+    musicButton->setTitleFontSize(24);
+    musicButton->setTitleText("音乐设置");
+    musicButton->setTitleColor(Color3B::BLACK);
+    musicButton->ignoreContentAdaptWithSize(false);
+    musicButton->setContentSize(Size(240, 80));
+
+    musicButton->setPosition(Vec2(centerX, musicCenterY));
+
+    musicButton->setPressedActionEnabled(true);
+    musicButton->addClickEventListener([](Ref*) {
+        showMusicSettings();
+    });
+
+    this->addChild(musicButton, 2);
+
     return true;
 }
 

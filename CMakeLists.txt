@@ -52,6 +52,7 @@ list(APPEND GAME_SOURCE
      Classes/HelloWorldScene.cpp
      Classes/MapMenuScene.cpp
      Classes/Relic.cpp
+     Classes/MusicSettings.cpp
      )
 list(APPEND GAME_HEADER
      Classes/AppDelegate.h
