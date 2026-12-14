@@ -4,7 +4,7 @@
 #include "RunArchive.h"
 #include <map>
 #include "UIFont.h"
-#include "AdventureStage.h"
+#include "SelectionStage.h"
 
 #include <algorithm>
 #include <functional>
@@ -825,83 +825,16 @@ private:
         }
 
         if (choosingRole) {
-            text(
-                u8"选择角色",
-                36,
-                {550, 530},
-                {235, 204, 143}
-            );
-
-            for (auto option :
-                 {TowerRole::Guardian, TowerRole::Alchemist}) {
-
-                const float x =
-                    option == TowerRole::Guardian
-                        ? 330.0f
-                        : 770.0f;
-
-                panel(
-                    {x - 185, 250},
-                    {370, 180},
-                    {37, 46, 61, 255}
-                );
-
-                button(
-                    towerRoleName(option),
-                    {x, 382},
-                    [this, option] {
-                        newRun(option);
-                    }
-                );
-
-                text(
-                    u8"生命 " +
-                    std::to_string(towerLoadout(option).maxHp),
-                    21,
-                    {x, 330}
-                );
-
-                text(
-                    option == TowerRole::Guardian
-                        ? u8"回合开始时保留部分格挡"
-                        : u8"叠加中毒，攻击时可消耗毒层",
-                    18,
-                    {x, 285},
-                    {184, 195, 211}
-                );
-
-                text(
-                    option == TowerRole::Guardian
-                        ? u8"起始遗物：守护徽章"
-                        : u8"起始遗物：淬毒瓶",
-                    18,
-                    {x, 225},
-                    {235, 204, 143}
-                );
+            selection::hall(this);
+            for(auto role:{TowerRole::Guardian,TowerRole::Alchemist}) {
+                selection::portal(this,role,[this,role]{newRun(role);});
             }
-
-            button(
-                u8"取消",
-                {550, 150},
-                [this] {
-                    if (pending) {
-                        return;
-                    }
-
-                    choosingRole = false;
-                    pending = true;
-
-                    scheduleOnce(
-                        [this](float) {
-                            pending = false;
-                            render();
-                        },
-                        0,
-                        "refresh"
-                    );
-                }
-            );
-
+            trail::caption(this,u8"取 消",22,{550,39},0xe6d9c2);
+            trail::hotspot(this,{550,39},{158,53},"cancel",[this] {
+                if(pending)return;
+                choosingRole=false;
+                redrawSummary();
+            });
             return;
         }
 
