@@ -4,7 +4,7 @@
 #include "RunArchive.h"
 #include <map>
 #include "UIFont.h"
-#include "BattleStage.h"
+#include "AdventureStage.h"
 
 #include <algorithm>
 #include <functional>
@@ -450,107 +450,17 @@ private:
     }
 
     void renderMap() {
-        text(
-            campaign.generated ? u8"灰烬之塔 · 随机路线" : u8"灰烬之塔 · 经典路线",
-            34,
-            {550, 650},
-            {235, 204, 143}
-        );
-
-        text(
-            u8"生命 " +
-            std::to_string(campaign.hp) + " / " +
-            std::to_string(loadout().maxHp) +
-            u8"     已获胜 " +
-            std::to_string(campaign.victories) +
-            u8" 场     牌组 " +
-            std::to_string(deck.size()) + u8" 张",
-            22,
-            {550, 602}
-        );
-
-        auto lines = DrawNode::create();
-        addChild(lines);
-
-        for (int row = 0; row < 4; ++row) {
-            for (int from = 0; from < 3; ++from) {
-                for (int to = 0; to < 3; ++to) {
-                    if (campaign.connected(row, from, to)) {
-
-                        lines->drawLine(
-                            {
-                                300.0f + from * 250,
-                                130.0f + row * 95
-                            },
-                            {
-                                300.0f + to * 250,
-                                225.0f + row * 95
-                            },
-                            (campaign.visited(row, from) && campaign.visited(row+1, to))
-                                ? Color4F(.28f, .8f, .57f, 1)
-                                : Color4F(.23f, .28f, .35f, 1)
-                        );
-                    }
+        trail::valley(this,campaign,loadout().maxHp,deck.size());
+        for(int row=0;row<Campaign::floors;++row) {
+            for(int column=0;column<3;++column) {
+                if(row==Campaign::floors-1 && column!=1) continue;
+                trail::marker(this,campaign,row,column,nodeName(campaign.node(row,column)));
+                if(campaign.available(row,column)) {
+                    trail::hotspot(this,trail::landmark(row,column)+Vec2(0,-8),{118,106},
+                        "route-"+std::to_string(column),[this,column]{enterNode(column);});
                 }
             }
         }
-
-        for (int row = 0; row < 5; ++row) {
-            for (int column = 0; column < 3; ++column) {
-                if (row == 4 && column != 1) {
-                    continue;
-                }
-
-                const float x = 300.0f + column * 250;
-                const float y = 130.0f + row * 95;
-
-                const bool enabled =
-                    campaign.available(row, column);
-
-                const bool walked = campaign.visited(row, column);
-                const bool position = walked && row == campaign.positionRow();
-                panel(
-                    {x - 72, y - 28},
-                    {144, 56},
-                    enabled
-                        ? Color4B(112, 86, 43, 255)
-                        : walked ? Color4B(33, 94, 75, 255)
-                                  : Color4B(37, 46, 61, 255)
-                );
-
-                std::string title =
-                    nodeName(campaign.node(row, column));
-
-                if (position) title = u8"当前位置";
-                else if (walked) title = u8"已走·" + title;
-                else if (row < campaign.floor) title = u8"未选择";
-
-
-                if (enabled) {
-                    button(
-                        title,
-                        {x, y},
-                        [this, column] {
-                            enterNode(column);
-                        }
-                    );
-                } else {
-                    text(
-                        title,
-                        21,
-                        {x, y},
-                        walked ? Color3B(195, 245, 219) : Color3B(128, 140, 158)
-                    );
-                }
-            }
-        }
-
-        text(
-            u8"金色：可前进  绿色：已走路线  灰色：未选择或未解锁",
-            20,
-            {550, 55},
-            {184, 195, 211}
-        );
     }
 
     void startTurn() {
