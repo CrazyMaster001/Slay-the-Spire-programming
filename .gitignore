@@ -30,3 +30,12 @@ xcuserdata/
 /proj.android/local.properties
 /proj.android/build/
 /proj.android/app/build/
+
+# 本地临时工具与虚拟环境
+/.tmp_*/
+*.egg-info/
+__pycache__/
+*.pyc
+
+# 单元测试编译产物
+/game_tests
