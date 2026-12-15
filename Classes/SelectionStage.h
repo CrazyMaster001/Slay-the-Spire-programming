@@ -65,6 +65,14 @@ inline void frame(DrawNode* ink, float width, float bottom, unsigned shade) {
     }
 }
 
+inline void coil(DrawNode* ink, Vec2 at) {
+    auto mark = brush(ink, at);
+    mark->drawSolidCircle({},12,0,32,tint(0x17162f));
+    for (float r : {8.f,11.f})
+        mark->drawCircle({},r,0,28,false,tint(0xffbe73));
+    shape(mark,0x79fff1,{{3,10},{-6,-1},{2,-1}});
+    shape(mark,0x79fff1,{{-3,-10},{6,1},{-2,1}});
+}
 inline void relic(DrawNode* ink, Vec2 at, bool mage) {
     auto mark=brush(ink,at);
     if(mage) {
@@ -102,16 +110,21 @@ inline void hover(Node* scene,MenuItem* area,Node* visual,Node* glow) {
 }
 
 inline void portal(Node* scene,TowerRole role,const std::function<void()>& choose) {
-    bool mage=role==TowerRole::Alchemist;
-    float center=mage?785.f:315.f;
-    unsigned edge=mage?0x83edbd:0x87d8ff;
-    unsigned middle=mage?0x133c37:0x1f3960;
-    auto base=brush(scene,{center,0});
+    const bool mage = role == TowerRole::Alchemist;
+    const bool bot = role == TowerRole::FaultBot;
+    // 在 1100 × 700 的场景内按相同比例缩放三张卡框和点击区域。
+    const float scale = .9f;
+    const float bottom = 27.f;
+    const float center = bot ? 550.f : mage ? 906.f : 194.f;
+    const unsigned edge = bot ? 0xc6adff : mage ? 0x83edbd : 0x87d8ff;
+    const unsigned middle = bot ? 0x503c78 : mage ? 0x133c37 : 0x1f3960;
+    auto base = brush(scene,{center,bottom});
+    base->setScale(scale);
     frame(base,190,74,0x0b1021);
     frame(base,186,78,0xd6a864);
     frame(base,184,80,0x14192b);
     frame(base,177,87,middle);
-    frame(base,175,89,mage?0x0c262b:0x112542);
+    frame(base,175,89,bot ? 0x211c40 : mage ? 0x0c262b : 0x112542);
     Vec2 focus(0,421);
     trail::halo(base,focus,154,edge,.032f);
     auto ring=brush(base,focus);
@@ -134,9 +147,9 @@ inline void portal(Node* scene,TowerRole role,const std::function<void()>& choos
     for(float radius:{113.f,126.f})floor->drawCircle({},radius,0,64,false,1,.16f,tint(edge,.6f));
     trail::halo(floor,{},98,edge,.042f,.15f);
     auto portrait=Node::create();
-    portrait->setPosition(center,316);
-    scene->addChild(portrait,1);
-    battle::actor(portrait,mage?battle::Look::Herbalist:battle::Look::Knight,battle::Motion::Idle,false);
+    portrait->setPosition(0,316);
+    base->addChild(portrait,1);
+    battle::actor(portrait,battle::heroLook(role),battle::Motion::Idle,false);
     auto actor=portrait->getChildByName("hero");
     actor->setPosition(0,0);
     actor->setScale(mage?-1.44f:1.44f,1.44f);
@@ -151,21 +164,28 @@ inline void portal(Node* scene,TowerRole role,const std::function<void()>& choos
     gem(base,{0,579},16,0xffda96);
     gem(base,{0,579},10,middle);
     gem(base,{0,579},5,edge);
-    caption(base,towerRoleName(role),33,{-42,265},0xfff0ce);
+    caption(base,towerRoleName(role),bot ? 26 : 33,{-44,265},0xfff0ce);
     auto heart=brush(base,{38,265});
     heart->drawDot({-5,4},6,tint(0xff827b));
     heart->drawDot({5,4},6,tint(0xff827b));
     heart->drawTriangle({-11,4},{11,4},{0,-11},tint(0xff827b));
     caption(base,std::to_string(towerLoadout(role).maxHp),24,{74,265},0xffb8aa);
-    caption(base,mage?u8"攻击消耗 3 层毒，额外造成 6 点伤害":u8"回合开始时，最多保留 8 点格挡",19,{0,220},0xe4edf6);
-    auto perk=caption(base,mage?u8"淬毒瓶  ·  毒牌额外施加 2 层毒":u8"守护徽章  ·  开战获得 8 点格挡",18,{13,183},0xffd89b);
-    relic(base,{-perk->getContentSize().width*.5f-7,183},mage);
+    const char* skill = bot ? u8"过载 · 攻击时消耗 5 格挡，伤害 +8" :
+        mage ? u8"攻击消耗 3 层毒，额外造成 6 点伤害" : u8"回合开始时，最多保留 8 点格挡";
+    const char* item = bot ? u8"回流线圈 · 格挡牌额外 +2 格挡" :
+        mage ? u8"淬毒瓶 · 毒牌额外施加 2 层毒" : u8"守护徽章 · 开战获得 8 点格挡";
+    caption(base,skill,19,{0,220},0xe4edf6);
+    auto perk = caption(base,item,18,{13,183},0xffd89b);
+    const Vec2 icon(-perk->getContentSize().width*.5f-7,183);
+    if (bot) coil(base,icon);
+    else relic(base,icon,mage);
     auto action=brush(base,{0,126});
     ribbon(action,123,24,edge);
-    ribbon(action,120,21,mage?0x20654d:0x265585);
+    ribbon(action,120,21,bot ? 0x624197 : mage ? 0x20654d : 0x265585);
     for(float side:{-1.f,1.f})gem(action,{side*93,0},6,edge);
     caption(action,u8"启  程",23,{},0xffffff);
-    auto area=trail::hotspot(scene,{center,326},{376,500},mage?"alchemist":"guardian",choose);
+    auto area = trail::hotspot(scene, {center,bottom+scale*326}, {376*scale,500*scale},
+        bot ? "fault-bot" : mage ? "alchemist" : "guardian", choose);
     hover(scene,area,portrait,gleam);
 }
 }

@@ -349,8 +349,7 @@ inline void campsite(Node* scene,TowerRole role,int current,int maximum,int heal
     for(int index=0;index<14;++index)
         pine(ink,{index%2?1090.f-index*12:12.f+index*12,70},
              230.f-index*13,0x0b1220,0x112031);
-    battle::actor(scene,role==TowerRole::Alchemist?battle::Look::Herbalist:battle::Look::Knight,
-                  battle::Motion::Rest,false);
+    battle::actor(scene,battle::heroLook(role),battle::Motion::Rest,false);
     auto hero=scene->getChildByName("hero");
     hero->setPosition(309,210);
     hero->setScale(1.16f);

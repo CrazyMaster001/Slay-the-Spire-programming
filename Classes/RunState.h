@@ -83,10 +83,12 @@ struct RunState {
     }
 
     void equipStartingRelic() {
-        if (role == TowerRole::Guardian) {
-            relics.equip(spire::RelicId::GuardianBadge);
-        } else if (role == TowerRole::Alchemist) {
-            relics.equip(spire::RelicId::PoisonBottle);
+        using spire::RelicId;
+        switch (role) {
+        case TowerRole::Guardian:  relics.equip(RelicId::GuardianBadge); break;
+        case TowerRole::Alchemist: relics.equip(RelicId::PoisonBottle); break;
+        case TowerRole::FaultBot:  relics.equip(RelicId::FeedbackCoil); break;
+        default: break;
         }
     }
 
@@ -381,10 +383,7 @@ struct RunState {
 
         if (enemyVariant < 0 || enemyVariant > 1) return false;
 
-        if (role < TowerRole::Legacy ||
-            role > TowerRole::Alchemist) {
-            return false;
-        }
+        if (role < TowerRole::Legacy || role > TowerRole::FaultBot) return false;
 
         if (deck.size() > 100 || reward.size() > 3) {
             return false;
@@ -664,12 +663,9 @@ struct RunState {
 
         if (version >= 3) {
             if (!(s >> v >> t.enemyPoison) ||
-                v < int(TowerRole::Legacy) ||
-                v > int(TowerRole::Alchemist)) {
-                return false;
-            }
-
-            t.role = TowerRole(v);
+                v < static_cast<int>(TowerRole::Legacy) ||
+                v > static_cast<int>(TowerRole::FaultBot)) return false;
+            t.role = static_cast<TowerRole>(v);
         }
 
         for (auto* pile : {&t.drawPile, &t.discard, &t.hand}) {
@@ -862,14 +858,20 @@ struct RunState {
             target.gainBlock(enemyBlock);
             target.addPoison(enemyPoison);
 
+            // 先恢复出牌前的格挡，再攻击。混合牌不能用自身提供的格挡触发本次过载。
+            character->gainBlock(block);
             result = character->attack(target, card.damage);
+            if (result.blockSpent) {
+                logEvent(u8"过载消耗 " + std::to_string(result.blockSpent) +
+                         u8" 格挡，伤害 +" + std::to_string(result.bonusDamage));
+            }
             target.addPoison(card.poison);
 
             enemy = target.hp();
             enemyBlock = target.block();
             enemyPoison = target.poison();
 
-            character->gainBlock(block + card.block);
+            character->gainBlock(card.block);
             block = character->block();
         } else {
             const int previousBlock = enemyBlock;
@@ -896,7 +898,7 @@ struct RunState {
             );
         }
 
-        if (result.bonusDamage) {
+        if (result.poisonConsumed) {
             logEvent(
                 "毒刃消耗中毒，额外 " +
                 std::to_string(result.bonusDamage) + " 点伤害"

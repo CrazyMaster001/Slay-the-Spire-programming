@@ -2,10 +2,10 @@
 //  game_tests.cpp  —— 卡组构筑冒险 单元测试驱动
 //
 //  编译（在仓库根目录执行）：
-//      c++ -std=c++14 -O2 -IClasses game_tests.cpp Classes/Relic.cpp -o game_tests
+//      c++ -std=c++14 -O2 -IClasses Classes/GameTests.cpp Classes/Relic.cpp -o game_tests
 //
 //  运行：
-//      ./game_tests              # 跑全部 22 个用例
+//      ./game_tests              # 跑全部用例
 //      ./game_tests poison       # 只跑名字含 "poison" 的用例
 //      ./game_tests self_test    # 只跑 4 个现有自测函数
 //
@@ -304,6 +304,69 @@ RunState make_fighting_state(TowerRole role) {
   return state;
 }
 
+void test_fault_bot() {
+  RunState s;
+  s.chooseRole(TowerRole::FaultBot);
+  report_all(u8"机器人初始配置", {
+    {s.hp == 72 && s.energy == 3, u8"应以 72 生命、3 能量开局"},
+    {s.deck.size() == 10 && s.loadout().rewardPool.size() == 4, u8"牌组或奖励池数量错误"},
+    {s.relics.size() == 1 && s.relics.hasRelic(spire::RelicId::FeedbackCoil), u8"起始遗物错误"}
+  });
+  s.campaign.enter(0);
+  s.view = RunState::Fight;
+  s.beginFight();
+  s.beginPlayerTurn();
+  // 去重后的下标依次为脉冲、绝缘壳、回路、强电弧、冷启动。
+  s.hand = {2, 2, 0, 3, 4};
+  s.drawPile = {0, 0, 1, 1, 1};
+  spire::AttackResult r;
+  std::string why;
+  const bool first = s.playHandCard(0, r, why);
+  report_all(u8"回路先攻击，再由线圈补足格挡", {
+    {first && r.hpLost == 4 && !r.blockSpent, u8"不能提前使用本牌格挡"},
+    {s.block == 5 && s.energy == 2, u8"应获得 3 + 2 格挡"},
+    {s.relics.hasRelic(spire::RelicId::FeedbackCoil), u8"缺少起始遗物"}
+  });
+
+  RunState t;
+  if (!RunState::decode(s.encode(), t) || t.encode() != s.encode()) {
+    report(false, u8"机器人存档", u8"读档前后不一致");
+    return;
+  }
+  t.enemyBlock = 3;
+  const bool second = t.playHandCard(0, r, why);
+  report_all(u8"过载消耗与混合牌结算", {
+    {second && r.blockSpent == 5 && r.bonusDamage == 8, u8"过载触发错误"},
+    {r.blockLost == 3 && r.hpLost == 9, u8"伤害应先扣敌方格挡"},
+    {t.block == 5 && s.enemy == 20, u8"自身格挡或快照错误"}
+  });
+
+  const auto saved = t.encode();
+  const bool rejected = !t.playHandCard(1, r, why);
+  report(rejected && t.encode() == saved, u8"能量不足", u8"无效操作改变了状态");
+
+  t.relics.remove(spire::RelicId::FeedbackCoil);
+  const bool boot = t.playHandCard(2, r, why);
+  report(boot && t.block == 8 && t.energy == 1,
+         u8"卸下线圈", u8"冷启动应只增加 3 格挡");
+  const bool pulse = t.playHandCard(0, r, why);
+  report(pulse && t.block == 3 && t.enemy == 0 && r.hpLost == 11,
+         u8"过载击杀", u8"应保留 3 格挡，实际伤害不超过剩余生命");
+
+  spire::FaultBot bot;
+  spire::Combatant target(20);
+  bot.gainBlock(4);
+  const auto hit = bot.attack(target, 6);
+  report(hit.hpLost == 6 && bot.block() == 4, u8"格挡不足", u8"错误触发过载");
+
+  t.campaign.completeBattle(true);
+  t.beginReward();
+  const bool received = t.reward.size() == 3 && t.takeReward(0);
+  const bool entered = received && t.campaign.enter(1);
+  if (entered) t.beginFight();
+  report(entered && t.drawPile.size() == 11 && t.block == 0,
+         u8"机器人战后奖励", u8"新牌应进入下一场战斗，格挡应清零");
+}
 void test_invalid_card_play_keeps_state() {
   RunState state = make_fighting_state(TowerRole::Guardian);
 
@@ -582,6 +645,7 @@ std::vector<TestCase> all_tests() {
       {"relic_deep_copy", test_relic_manager_deep_copy},
 
       // ---- 补充：出牌与牌堆 ----
+      {"fault_bot", test_fault_bot},
       {"invalid_play_keeps_state", test_invalid_card_play_keeps_state},
       {"play_card_spends_energy", test_play_card_spends_energy_and_moves_to_discard},
       {"draw_reshuffles_discard", test_draw_reshuffles_discard_into_draw_pile},

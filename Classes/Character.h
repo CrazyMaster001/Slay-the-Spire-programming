@@ -115,13 +115,15 @@ struct AttackResult {
     int baseDamage = 0;
     int bonusDamage = 0;
     int poisonConsumed = 0;
-    int blockLost = 0;
-    int hpLost = 0;
+    int blockLost = 0;   // 目标损失的格挡
+    int hpLost = 0;      // 目标实际损失的生命
+    int blockSpent = 0;  // 攻击者主动消耗的格挡
 };
 
 enum class CharacterType {
     Ironclad,
-    Silent
+    Silent,
+    FaultBot
 };
 
 class Character : public Combatant {
@@ -312,6 +314,81 @@ protected:
     }
 };
 
+// 故障机器人：在防御与消耗格挡强化攻击之间作出选择。
+class FaultBot final : public Character {
+public:
+    static constexpr int cost = 5;
+    static constexpr int bonus = 8;
+
+    FaultBot()
+        : Character(u8"故障机器人", 72) {}
+
+    CharacterType type() const override {
+        return CharacterType::FaultBot;
+    }
+
+    std::string mechanicDescription() const override {
+        return u8"过载：攻击前若有至少 5 格挡，"
+               u8"消耗 5 格挡，使本次攻击额外造成 8 点伤害。";
+    }
+
+    std::vector<CardDefinition> createInitialDeck() const override {
+        std::vector<CardDefinition> deck;
+
+        // 3 张脉冲，基础攻击牌。
+        deck.insert(
+            deck.end(),
+            3,
+            CardDefinition{"bot_pulse", u8"脉冲", 1, 6, 0, 0}
+        );
+
+        // 3 张绝缘壳，配合回流线圈可获得 6 格挡。
+        deck.insert(
+            deck.end(),
+            3,
+            CardDefinition{"bot_shell", u8"绝缘壳", 1, 0, 4, 0}
+        );
+
+        // 2 张回路，先攻击再获得格挡。
+        // 配合回流线圈可以为下一次攻击准备 5 格挡。
+        deck.insert(
+            deck.end(),
+            2,
+            CardDefinition{"bot_loop", u8"回路", 1, 4, 3, 0}
+        );
+
+        // 1 张强电弧，触发过载后造成 21 点伤害。
+        deck.push_back({
+            "bot_arc", u8"强电弧", 2, 13, 0, 0
+        });
+
+        // 1 张冷启动，零费启动过载机制。
+        deck.push_back({
+            "bot_boot", u8"冷启动", 0, 0, 3, 0
+        });
+
+        return deck;
+    }
+
+protected:
+    // Character::attack 已经完成目标、生命与基础伤害校验。
+    // 每次直接攻击最多触发一次过载。
+    void modifyAttack(
+        Combatant& /*target*/,
+        AttackResult& result) override {
+
+        if (block() < cost) {
+            return;
+        }
+
+        // 使用 Combatant 已有的受保护接口扣除格挡。
+        retainBlock(block() - cost);
+
+        result.blockSpent = cost;
+        result.bonusDamage += bonus;
+    }
+};
+
 // 角色选择界面调用；每次创建独立角色，适用于双人合作。
 inline std::unique_ptr<Character> createCharacter(CharacterType type) {
     switch (type) {
@@ -320,6 +397,9 @@ inline std::unique_ptr<Character> createCharacter(CharacterType type) {
 
         case CharacterType::Silent:
             return std::unique_ptr<Character>(new Silent());
+
+        case CharacterType::FaultBot:
+            return std::unique_ptr<Character>(new FaultBot());
     }
 
     throw std::invalid_argument("未知角色类型");

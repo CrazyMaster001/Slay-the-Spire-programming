@@ -12,7 +12,8 @@ namespace spire {
 enum class RelicId {
     GuardianBadge = 0,
     PoisonBottle = 1,
-    FortitudeCharm = 2
+    FortitudeCharm = 2,
+    FeedbackCoil = 3
 };
 
 using RelicLog = std::vector<std::string>;
@@ -115,6 +116,25 @@ public:
         RelicLog& log) override;
 };
 
+class FeedbackCoil final : public Relic {
+public:
+    std::unique_ptr<Relic> clone() const override {
+        return std::unique_ptr<Relic>(new FeedbackCoil(*this));
+    }
+
+    RelicId id() const override { return RelicId::FeedbackCoil; }
+    std::string name() const override { return u8"回流线圈"; }
+    std::string description() const override {
+        return u8"打出带格挡的牌后，额外获得 2 点格挡。";
+    }
+
+    void onCardPlayed(Character& owner, const CardDefinition& card,
+                      Combatant*, RelicLog& log) override {
+        if (!owner.isAlive() || card.block <= 0) return;
+        owner.gainBlock(2);
+        appendLog(log, u8"额外获得 2 点格挡。");
+    }
+};
 bool isValidRelicId(RelicId id);
 
 const std::vector<RelicId>& allRelicIds();

@@ -6,7 +6,7 @@
 
 // 角色编号会写进存档，数值含义不能随意调整。
 // 新增角色时只能往后追加，避免旧存档被读成别的角色。
-enum class TowerRole { Legacy = 0, Guardian = 1, Alchemist = 2 };
+enum class TowerRole { Legacy = 0, Guardian = 1, Alchemist = 2, FaultBot = 3 };
 
 // 根据角色编号创建对应的角色对象。
 // 每次调用都会返回一个新对象，双人合作时两名玩家不会共享可变状态。
@@ -14,6 +14,7 @@ inline std::unique_ptr<spire::Character> makeTowerCharacter(TowerRole role) {
     switch (role) {
     case TowerRole::Guardian: return spire::createCharacter(spire::CharacterType::Ironclad);
     case TowerRole::Alchemist: return spire::createCharacter(spire::CharacterType::Silent);
+    case TowerRole::FaultBot: return spire::createCharacter(spire::CharacterType::FaultBot);
     default: return nullptr;
     }
 }
@@ -23,6 +24,7 @@ inline const char* towerRoleName(TowerRole role) {
     switch (role) {
     case TowerRole::Guardian: return u8"守御者";
     case TowerRole::Alchemist: return u8"毒术师";
+    case TowerRole::FaultBot: return u8"故障机器人";
     default: return u8"旅者";
     }
 }
@@ -69,6 +71,12 @@ inline void appendRoleRewards(TowerRole role, TowerLoadout& loadout) {
         add({"alchemist_shadow_strike", u8"暗影突袭", 2, 12, 0, 0});
         break;
 
+    case TowerRole::FaultBot:
+        add({"bot_dynamo", u8"发电机", 1, 0, 8, 0});
+        add({"bot_surge", u8"浪涌", 2, 10, 6, 0});
+        add({"bot_spark", u8"火花", 0, 3, 0, 0});
+        add({"bot_bridge", u8"电桥", 1, 6, 3, 0});
+        break;
     default:
         // 旧存档可能带有 Legacy 角色；它没有专属奖励牌，保持空池即可。
         break;
@@ -120,6 +128,10 @@ inline const TowerLoadout& towerLoadout(TowerRole role) {
     }
     case TowerRole::Alchemist: {
         static const auto data = loadTowerRole(TowerRole::Alchemist);
+        return data;
+    }
+    case TowerRole::FaultBot: {
+        static const auto data = loadTowerRole(TowerRole::FaultBot);
         return data;
     }
     default: {

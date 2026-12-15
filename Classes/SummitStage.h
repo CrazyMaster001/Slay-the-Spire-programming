@@ -55,8 +55,8 @@ inline void vista(Node* scene,const RunState& state,const std::string& date) {
     auto actor=Node::create();
     actor->setPosition(221,452);
     scene->addChild(actor,1);
-    battle::actor(actor,state.role==TowerRole::Alchemist?battle::Look::Herbalist:battle::Look::Knight,
-                  won?battle::Motion::Idle:battle::Motion::Rest,false);
+    battle::actor(actor,battle::heroLook(state.role),
+                  won ? battle::Motion::Idle : battle::Motion::Rest,false);
     actor->getChildByName("hero")->setPosition(Vec2::ZERO);
     actor->setScale(1.14f);
     for(int index=0;index<32;++index) {
@@ -148,7 +148,8 @@ inline void deckCard(Node* scene,const spire::CardDefinition& card,int count,flo
 inline void relicDisplay(Node* scene,const spire::RelicInfo& info,int index,int count) {
     const float spacing=count<3?446.f:339.f;
     auto stand=brush(scene,{550+(index-(count-1)*.5f)*spacing,272});
-    unsigned hue=info.id==spire::RelicId::PoisonBottle?0x64efac:
+    unsigned hue = info.id == spire::RelicId::FeedbackCoil ? 0xc6adff :
+                   info.id == spire::RelicId::PoisonBottle ? 0x64efac :
                  info.id==spire::RelicId::GuardianBadge?0x8ecaff:0xffbd70;
     trail::halo(stand,{},75,hue,.047f);
     stand->drawCircle({},57,0,48,false,tint(hue,.6f));
@@ -156,7 +157,9 @@ inline void relicDisplay(Node* scene,const spire::RelicInfo& info,int index,int 
     stand->drawCircle({0,-49},91,0,48,false,1,.14f,tint(hue,.7f));
     for(float side:{-1.f,1.f})gem(stand,{side*57,0},8,hue);
     auto art=brush(stand);
-    if(info.id==spire::RelicId::FortitudeCharm) {
+    if (info.id == spire::RelicId::FeedbackCoil) {
+        selection::coil(art,{});
+    } else if (info.id == spire::RelicId::FortitudeCharm) {
         gem(art,{},13,0xef9843);
         gem(art,{},10,0xffdc83);
         gem(art,{},7,0xb34225);

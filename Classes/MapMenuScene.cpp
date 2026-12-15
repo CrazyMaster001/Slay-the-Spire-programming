@@ -502,7 +502,10 @@ private:
         std::string preview;
         if (copy.enemy!=enemy) preview+=u8"敌方生命 -"+std::to_string(enemy-copy.enemy);
         if (copy.enemyBlock<enemyBlock) preview+=u8"  破盾 "+std::to_string(enemyBlock-copy.enemyBlock);
-        if (copy.block!=block) preview+=u8"  我方格挡 +"+std::to_string(copy.block-block);
+        if (result.blockSpent)
+            preview += u8"  过载 +" + std::to_string(result.bonusDamage);
+        if (copy.block != block || result.blockSpent)
+            preview += u8"  我方格挡 " + std::to_string(block) + u8" → " + std::to_string(copy.block);
         if (copy.enemyPoison!=enemyPoison) preview+=u8"  毒层 "+std::to_string(enemyPoison)+u8" → "+std::to_string(copy.enemyPoison);
         return preview;
     }
@@ -581,6 +584,7 @@ private:
             return;
         }
         const auto card = loadout().cards[hand[index]];
+        const int oldBlock = block;
         if (!playHandCard(index, result, reason)) return;
 
         heroMotion=card.poison ? battle::Motion::Venom : card.damage ? battle::Motion::Strike : battle::Motion::Guard;
@@ -611,11 +615,14 @@ private:
             });
         }
 
-        if (card.block) {
+        if (result.blockSpent) {
+            message += u8" · 过载消耗 " + std::to_string(result.blockSpent) +
+                       u8" 格挡，伤害 +" + std::to_string(result.bonusDamage);
+        }
+        if (block != oldBlock || result.blockSpent) {
             feedback.push_back({
-                u8"格挡 +" + std::to_string(card.block),
-                {230, 550},
-                {120, 210, 255}
+                u8"格挡 " + std::to_string(oldBlock) + u8" → " + std::to_string(block),
+                {230,550}, {120,210,255}
             });
         }
 
@@ -826,7 +833,7 @@ private:
 
         if (choosingRole) {
             selection::hall(this);
-            for(auto role:{TowerRole::Guardian,TowerRole::Alchemist}) {
+            for (auto role : {TowerRole::Guardian, TowerRole::FaultBot, TowerRole::Alchemist}) {
                 selection::portal(this,role,[this,role]{newRun(role);});
             }
             trail::caption(this,u8"取 消",22,{550,39},0xe6d9c2);
@@ -1090,8 +1097,7 @@ private:
         using battle::Motion;
         const auto opponent=campaign.current==Campaign::Boss ? Look::Monarch :
             campaign.current==Campaign::Elite ? Look::Elite : enemyVariant ? Look::Sentry : Look::Warden;
-        battle::actor(this,role==TowerRole::Alchemist?Look::Herbalist:Look::Knight,
-                      hp>0?heroMotion:Motion::Fall,false);
+        battle::actor(this,battle::heroLook(role),hp > 0 ? heroMotion : Motion::Fall,false);
         battle::actor(this,opponent,enemy>0?enemyMotion:Motion::Fall,true);
         heroMotion=enemyMotion=Motion::Idle;
         const auto meter=[this](float center,const std::string& name,int health,int maximum,Color4B color) {
@@ -1101,7 +1107,14 @@ private:
         };
         meter(230,towerRoleName(role),hp,loadout().maxHp,{96,203,181,255});
         meter(865,enemyName(),enemy,campaign.enemyHp(),{239,118,106,255});
-        text(u8"格挡 "+std::to_string(block),20,{230,371},{147,212,248});
+        std::string status = u8"格挡 " + std::to_string(block);
+        const bool showOverload = role == TowerRole::FaultBot && hp > 0 && enemy > 0;
+        if (showOverload) {
+            status += block >= spire::FaultBot::cost
+                ? u8"  ·  过载就绪（-5 格挡，+8 伤害）"
+                : u8"  ·  满 5 格挡触发过载";
+        }
+        text(status,showOverload ? 18 : 20,{230,371},{147,212,248});
         text(u8"格挡 "+std::to_string(enemyBlock)+u8"    力量 "+std::to_string(enemyStrength)+
              u8"    毒 "+std::to_string(enemyPoison),19,{865,371},{236,194,163});
         text(enemy>0?u8"敌方意图  "+intentText():u8"已击败",20,{550,393},{255,185,138});

@@ -1,4 +1,5 @@
 #include "Relic.h"
+#include <algorithm>
 
 #include <stdexcept>
 
@@ -80,26 +81,17 @@ void FortitudeCharm::onTurnEnd(
 
 // ==================== 遗物编号与工厂 ====================
 
-bool isValidRelicId(RelicId id) {
-    switch (id) {
-    case RelicId::GuardianBadge:
-    case RelicId::PoisonBottle:
-    case RelicId::FortitudeCharm:
-        return true;
-
-    default:
-        return false;
-    }
-}
-
 const std::vector<RelicId>& allRelicIds() {
     static const std::vector<RelicId> ids = {
-        RelicId::GuardianBadge,
-        RelicId::PoisonBottle,
-        RelicId::FortitudeCharm
+        RelicId::GuardianBadge, RelicId::PoisonBottle,
+        RelicId::FortitudeCharm, RelicId::FeedbackCoil
     };
-
     return ids;
+}
+
+bool isValidRelicId(RelicId id) {
+    const auto& ids = allRelicIds();
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
 }
 
 std::unique_ptr<Relic> createRelic(RelicId id) {
@@ -119,6 +111,8 @@ std::unique_ptr<Relic> createRelic(RelicId id) {
             new FortitudeCharm()
         );
 
+    case RelicId::FeedbackCoil:
+        return std::unique_ptr<Relic>(new FeedbackCoil());
     default:
         throw std::invalid_argument("未知遗物编号");
     }
