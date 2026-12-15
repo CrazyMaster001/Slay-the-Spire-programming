@@ -53,6 +53,8 @@ list(APPEND GAME_SOURCE
      Classes/MapMenuScene.cpp
      Classes/Relic.cpp
      Classes/MusicSettings.cpp
+     Classes/CoopNet.cpp
+     Classes/CoopScene.cpp
      )
 list(APPEND GAME_HEADER
      Classes/AppDelegate.h
@@ -134,6 +136,13 @@ set_target_properties(${APP_NAME} PROPERTIES
 )
 
 target_link_libraries(${APP_NAME} cocos2d)
+
+# 双人联机的网络层使用系统自带的 socket。
+# Windows 必须额外链接 ws2_32，其他平台把 socket 放在 libc 里，无需额外处理。
+if(WINDOWS)
+    target_link_libraries(${APP_NAME} ws2_32)
+endif()
+
 target_include_directories(${APP_NAME}
         PRIVATE Classes
         PRIVATE ${COCOS2DX_ROOT_PATH}/cocos/audio/include/

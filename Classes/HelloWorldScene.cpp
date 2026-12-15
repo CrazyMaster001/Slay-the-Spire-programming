@@ -1,6 +1,7 @@
 #include "HelloWorldScene.h"
 #include "SimpleAudioEngine.h"
 #include "MapMenuScene.h"
+#include "CoopScene.h"
 #include "UIFont.h"
 #include "ui/CocosGUI.h"
 void startBackgroundMusic();
@@ -140,15 +141,43 @@ bool HelloWorld::init()
         origin.y + visibleSize.height / 3.5f;
     const float chooseHalfHeight = 80.0f / 2.0f;
 
-    const float musicHeight = 80.0f;
-    const float musicHalfHeight = musicHeight / 2.0f;
-    const float gap = 6.0f;          // 两个按钮之间的空隙
+    const float buttonHeight = 80.0f;
+    const float buttonHalfHeight = buttonHeight / 2.0f;
+    const float gap = 6.0f;          // 按钮之间的空隙
 
+    // 双人合作入口：紧跟在“选择关卡”下方。
+    const float coopCenterY =
+        chooseCenterY - chooseHalfHeight - gap - buttonHalfHeight;
+
+    auto coopButton = ui::Button::create("Button-01-ChooseMap.png");
+
+    coopButton->setTitleFontName(uiFontName());
+    coopButton->setTitleFontSize(24);
+    coopButton->setTitleText("双人合作");
+    coopButton->setTitleColor(Color3B::BLACK);
+    coopButton->ignoreContentAdaptWithSize(false);
+    coopButton->setContentSize(Size(240, buttonHeight));
+
+    coopButton->setPosition(Vec2(centerX, coopCenterY));
+
+    coopButton->setPressedActionEnabled(true);
+
+    // 点击后进入联机场景，由玩家选择创建房间或加入房间。
+    coopButton->addClickEventListener([](Ref*) {
+        auto scene = coop::createCoopScene();
+        if (scene != nullptr) {
+            Director::getInstance()->replaceScene(scene);
+        }
+    });
+
+    this->addChild(coopButton, 2);
+
+    // 音乐设置再往下排一个位置。
     float musicCenterY =
-        chooseCenterY - chooseHalfHeight - gap - musicHalfHeight;
+        coopCenterY - buttonHalfHeight - gap - buttonHalfHeight;
 
     // 下边缘至少留 4 像素，避免贴到屏幕最底部。
-    const float minCenterY = origin.y + musicHalfHeight + 4.0f;
+    const float minCenterY = origin.y + buttonHalfHeight + 4.0f;
     if (musicCenterY < minCenterY) {
         musicCenterY = minCenterY;
     }
