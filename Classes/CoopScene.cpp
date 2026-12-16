@@ -7,7 +7,7 @@
 //   不做局部刷新。这样逻辑最简单，也不会出现"忘了更新某个标签"的问题。
 //
 // 唯一的例外是"什么时候重建"：
-//   如果每帧都重建，正在输入的 IP 会被清掉，动画也会不停重置。
+//   如果每帧都重建，正在输入的房间号或 IP 会被清掉，动画也会不停重置。
 //   所以只有状态的文本表示发生变化时才重建，见 update()。
 
 #include "CoopSession.h"
@@ -50,6 +50,7 @@ public:
     bool init() override {
         if (!Layer::init()) return false;
         installKeyboard();
+        addresses_ = localAddresses();
 
         // 让 update(float) 每帧被调用，用来驱动非阻塞网络。
         scheduleUpdate();
@@ -58,8 +59,17 @@ public:
     }
 
     // 每帧驱动网络收发，并在状态变化时重绘。
-    void update(float) override {
+    void update(float dt) override {
         session_.update();
+        if (session_.sessionState() != SessionState::Ready && (refreshIn_ -= dt) <= 0) {
+            refreshIn_ = 3.0f;
+            auto addresses = localAddresses();
+            if (addresses != addresses_) {
+                addresses_ = std::move(addresses);
+                addressIndex_ = 0;
+                lastKey_.clear();
+            }
+        }
 
         const std::string key = renderKey();
         if (key != lastKey_) {
@@ -131,6 +141,8 @@ private:
         key += message_;
         key += '|';
         key += addressText_;
+        key += typing_ ? "|typing" : "|idle";
+        key += session_.roomCode();
 
         if (session_.connected()) {
             key += '|';
@@ -150,30 +162,12 @@ private:
         background->setPosition(Vec2::ZERO);
         addChild(background, -10);
 
-        // 还没建立任何连接：显示创建/加入房间。
-        if (session_.role() == NetRole::None) {
+        if (session_.sessionState() != SessionState::Ready ||
+            (session_.role() == NetRole::Guest && !session_.hasRemoteState())) {
             renderConnect();
             return;
         }
 
-        // 连接已断开：回到连接界面，并说明原因。
-        if (!session_.connected()) {
-            renderConnect();
-            if (!session_.statusText().empty()) {
-                text("连接已结束：" + session_.statusText(), 20, {550, 58}, kWarnColor);
-            }
-            return;
-        }
-
-        // 客人还没收到第一份快照，先显示等待提示。
-        if (session_.role() == NetRole::Guest && !session_.hasRemoteState()) {
-            text("双人合作", 44, {550, 420}, kTitleColor);
-            text("已连接，正在等待房主同步状态…", 24, {550, 350}, kHintColor);
-            button("离开房间", {550, 250}, [this] { session_.close(); });
-            return;
-        }
-
-        // 后面的界面都基于同一份状态。
         const CoopState& state = session_.view();
 
         switch (state.phase) {
@@ -188,57 +182,101 @@ private:
 
     // ==================== 连接界面 ====================
 
-    void renderConnect() {
-        text("双人合作", 46, {550, 620}, kTitleColor);
-        text("两台设备连在同一个局域网内即可开始", 22, {550, 570}, kHintColor);
-
-        // 本机地址：房主要把它念给另一位玩家。
-        text("本机地址：" + CoopSession().localIp() + "   端口 " +
-                 std::to_string(kDefaultPort),
-             22, {550, 510}, kEnergyColor);
-
-        button("创建房间（我是房主）", {550, 430}, [this] {
-            message_.clear();
-            if (!session_.host(kDefaultPort)) {
-                message_ = session_.statusText();
-            }
-        });
-
-        text("或者加入对方的房间", 22, {550, 340}, kHintColor);
-
-        // IP 输入框。这里没有用 EditBox，而是自己处理键盘事件，
-        // 因为 EditBox 在整层重建后容易丢失焦点和已输入内容。
-        panel({390, 295}, {320, 50}, kPanel);
-        text(addressText_.empty() ? "点击后输入 IP…" : addressText_,
-             24, {550, 320}, addressText_.empty() ? kHintColor : Color3B::WHITE);
-        // 输入框的点击区域：点一下表示开始接收键盘输入。
-        button(" ", {550, 320}, [this] { typing_ = true; }, 1);
-
-        button("加入房间", {550, 230}, [this] {
-            message_.clear();
-            if (addressText_.empty()) {
-                message_ = "请先输入对方的 IP 地址";
-                return;
-            }
-            if (!session_.join(addressText_, kDefaultPort)) {
-                message_ = session_.statusText();
-            }
-        });
-
-        button("返回主菜单", {550, 130}, [this] {
-            Director::getInstance()->replaceScene(HelloWorld::createScene());
-        });
-
-        text(typing_ ? "键盘输入：数字和点，退格删除" : "先点一下输入框再输入",
-             18, {550, 78}, kHintColor);
-
-        if (!message_.empty()) {
-            text(message_, 20, {550, 40}, kWarnColor);
-        }
+    // 按整个矩形命中，空白输入框和文字边缘都可点击。
+    void control(Vec2 center, Size size, const std::string& title, Color4B fill,
+                 Color3B color, const std::function<void()>& action) {
+        panel(center - Vec2(size.width / 2, size.height / 2), size, fill);
+        text(title, 22, center, color);
+        auto item = MenuItem::create([action](Ref*) { action(); });
+        item->setContentSize(size);
+        auto menu = Menu::create(item, nullptr);
+        menu->setPosition(center);
+        addChild(menu, 4);
     }
 
-    // 只用键盘输入 IP，需要处理数字、小数点和退格。
-    // 单独写一个 switch，比依赖 KeyCode 的连续数值更可靠。
+    void joinEnteredRoom() {
+        const bool byCode = validRoomCode(addressText_);
+        if (!byCode && !validIPv4(addressText_)) {
+            message_ = "请输入 6 位数字房间号或完整的房主 IPv4 地址";
+            typing_ = true;
+            return;
+        }
+        message_.clear();
+        typing_ = false;
+        if (byCode) session_.joinRoom(addressText_);
+        else session_.join(addressText_, kDefaultPort);
+    }
+
+    void renderConnect() {
+        const auto phase = session_.sessionState();
+        const Color4B teal{35, 114, 134, 255};
+        const Color4B dark{16, 25, 40, 255};
+        text("双人合作", 44, {550, 632}, kTitleColor);
+        text("两台设备需连接同一局域网", 20, {550, 575}, kHintColor);
+        if (addresses_.empty()) {
+            text("未检测到局域网 IPv4 地址，可在本机双开测试", 21, {550, 518}, kWarnColor);
+        } else {
+            text("本机 IP   " + addresses_[addressIndex_] + "     端口   " +
+                 std::to_string(kDefaultPort), 22, {550, 518}, kEnergyColor);
+            if (addresses_.size() > 1) {
+                control({876, 518}, {146, 44}, "切换地址", kPanel, kEnergyColor, [this] {
+                    addressIndex_ = (addressIndex_ + 1) % addresses_.size();
+                    lastKey_.clear();
+                });
+            }
+        }
+
+        if (phase != SessionState::Idle && phase != SessionState::Closed) {
+            panel({180, 155}, {740, 305}, kPanel);
+            if (phase == SessionState::Listening) {
+                const auto& code = session_.roomCode();
+                text(code.empty() ? "通过 IP 加入" : "房间号", 23, {550, 414}, kHintColor);
+                text(code.empty() ? (addresses_.empty() ? "127.0.0.1" : addresses_[addressIndex_])
+                                  : code, 52, {550, 345}, kTitleColor);
+                text(session_.statusText(), 21, {550, 281}, kEnergyColor);
+            } else {
+                text(phase == SessionState::Ready ? "正在同步房间信息" : session_.statusText(),
+                     25, {550, 340}, kEnergyColor);
+            }
+            control({550, 213}, {244, 56}, phase == SessionState::Listening ? "关闭房间" : "取消连接",
+                    kPanelActive, Color3B::WHITE, [this] { session_.reset(); });
+            return;
+        }
+
+        panel({92, 170}, {432, 290}, kPanel);
+        panel({576, 170}, {432, 290}, kPanel);
+        text("我是房主", 26, {308, 405}, kTitleColor);
+        text("创建后将 6 位房间号", 21, {308, 338}, kHintColor);
+        text("告诉另一位玩家", 21, {308, 303}, kHintColor);
+        control({308, 232}, {352, 58}, "创建房间", teal, Color3B::WHITE, [this] {
+            typing_ = false;
+            message_.clear();
+            session_.host(kDefaultPort);
+        });
+
+        text("我是客人", 26, {792, 405}, kTitleColor);
+        const std::string entry = addressText_.empty() && !typing_
+            ? "6 位房间号或房主 IP" : addressText_ + (typing_ ? "|" : "");
+        control({792, 326}, {352, 60}, entry, typing_ ? kPanelActive : dark,
+                typing_ ? kEnergyColor : (addressText_.empty() ? kHintColor : Color3B::WHITE),
+                [this] {
+                    typing_ = true;
+                    message_.clear();
+                    if (session_.sessionState() == SessionState::Closed) session_.reset();
+                });
+        control({792, 232}, {352, 58}, "加入房间", teal, Color3B::WHITE,
+                [this] { joinEnteredRoom(); });
+
+        const auto warning = message_.empty() && phase == SessionState::Closed
+            ? session_.statusText() : message_;
+        if (!warning.empty()) text(warning, 20, {550, 125}, kWarnColor);
+        else text(typing_ ? "输入数字和英文句点，退格删除，回车加入" : "点击输入框，输入房间号或房主 IP",
+                  19, {550, 125}, kHintColor);
+        button("返回主菜单", {550, 62}, [this] {
+            Director::getInstance()->replaceScene(HelloWorld::createScene());
+        });
+    }
+
     void installKeyboard() {
         auto listener = EventListenerKeyboard::create();
         listener->onKeyPressed = [this](EventKeyboard::KeyCode code, Event*) {
@@ -264,8 +302,7 @@ private:
                 return;
             case EventKeyboard::KeyCode::KEY_ENTER:
             case EventKeyboard::KeyCode::KEY_KP_ENTER:
-                typing_ = false;
-                lastKey_.clear();
+                joinEnteredRoom();
                 return;
             case EventKeyboard::KeyCode::KEY_ESCAPE:
                 typing_ = false;
@@ -730,10 +767,10 @@ private:
     // 本地提示，例如"能量不足""请先输入 IP"。
     std::string message_;
 
-    // IP 输入框里的内容，默认本机地址，方便同一台电脑双开测试。
-    std::string addressText_ = "127.0.0.1";
-
-    // 是否正在接收键盘输入。
+    std::vector<std::string> addresses_;
+    std::size_t addressIndex_ = 0;
+    float refreshIn_ = 3.0f;
+    std::string addressText_;
     bool typing_ = false;
 };
 

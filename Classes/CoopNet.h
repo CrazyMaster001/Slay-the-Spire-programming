@@ -1,6 +1,6 @@
 #pragma once
 
-// 双人联机使用的跨平台 TCP 网络封装。
+// 双人联机使用的跨平台 TCP 联机与 UDP 房间发现。
 //
 // 设计目标：
 //   1. 只依赖系统自带的 socket API，不引入任何第三方网络库；
@@ -37,9 +37,30 @@ using SocketHandle = std::intptr_t;
 bool initNetwork();
 void shutdownNetwork();
 
-// 取得本机在局域网中的 IPv4 地址，用于在界面上告诉另一位玩家该连哪里。
-// 找不到合适的网卡时返回 "127.0.0.1"。
+// 实际可用的局域网地址，优先显示无线网和以太网。离线时列表为空。
+std::vector<std::string> localAddresses();
 std::string localAddress();
+bool validIPv4(const std::string& address);
+bool validRoomCode(const std::string& code);
+
+// UDP 只用于把房间号解析为房主的来源 IP，游戏数据仍走 TCP。
+class RoomDiscovery {
+public:
+    RoomDiscovery() = default;
+    ~RoomDiscovery() { close(); }
+    RoomDiscovery(const RoomDiscovery&) = delete;
+    RoomDiscovery& operator=(const RoomDiscovery&) = delete;
+
+    bool open(std::uint16_t port, bool hosting);
+    void close();
+    void search(const std::string& code, bool localOnly);
+    void respond(const std::string& code);
+    std::string findHost(const std::string& code);
+
+private:
+    SocketHandle fd_ = -1;
+    std::uint16_t port_ = 0;
+};
 
 // 一条 TCP 连接，或者一个监听端口。
 // 只负责字节收发，不关心消息内容。

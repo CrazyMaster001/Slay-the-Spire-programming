@@ -20,6 +20,8 @@
 #include "CoopProtocol.h"
 #include "CoopState.h"
 
+#include <chrono>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -37,6 +39,7 @@ enum class NetRole {
 enum class SessionState {
     Idle,        // 未启动
     Listening,   // 房主正在等客人连入
+    Searching,   // 正在局域网查找指定房间号
     Connecting,  // 客人正在连接房主
     Handshake,   // 已连上，正在交换版本信息
     Ready,       // 握手完成，进入大厅
@@ -50,6 +53,9 @@ public:
 
     // 房主：在指定端口创建房间并开始监听。
     bool host(std::uint16_t port);
+
+    const std::string& roomCode() const { return code_; }
+    bool joinRoom(const std::string& code, std::uint16_t port = kDefaultPort);
 
     // 客人：连接指定地址。
     // 这是一个非阻塞连接，真正的结果要在之后的 update() 里才能知道。
@@ -128,6 +134,14 @@ private:
     NetRole role_ = NetRole::None;
     SessionState session_ = SessionState::Idle;
 
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point deadline_{};
+    Clock::time_point nextSearch_{};
+    RoomDiscovery discovery_;
+    std::string code_;
+    std::uint16_t port_ = 0;
+    bool connectHost(const std::string& address);
+
     // 房主的监听套接字。
     TcpSocket listener_;
 
@@ -153,6 +167,8 @@ private:
 inline void CoopSession::reset() {
     peer_.close();
     listener_.close();
+    discovery_.close();
+    code_.clear();
     channel_.reset();
 
     role_ = NetRole::None;
@@ -178,27 +194,60 @@ inline bool CoopSession::host(std::uint16_t port) {
 
     role_ = NetRole::Host;
     session_ = SessionState::Listening;
-    status_ = "等待客人加入 · 本机地址 " + localAddress() + ":" +
-              std::to_string(port);
+    port_ = port;
+    if (discovery_.open(port, true)) {
+        static std::mt19937 rng(std::random_device{}());
+        code_ = std::to_string(std::uniform_int_distribution<int>(100000, 999999)(rng));
+        status_ = "等待另一位玩家加入";
+    } else {
+        status_ = "房间号服务不可用，请用房主 IP 加入";
+    }
+    return true;
+}
+
+inline bool CoopSession::joinRoom(const std::string& code, std::uint16_t port) {
+    reset();
+    if (!validRoomCode(code)) {
+        fail("请输入 6 位数字房间号");
+        return false;
+    }
+    if (!initNetwork() || !discovery_.open(port, false)) {
+        fail("无法查找房间，请改用房主 IP 加入");
+        return false;
+    }
+    role_ = NetRole::Guest;
+    session_ = SessionState::Searching;
+    code_ = code;
+    port_ = port;
+    status_ = "正在查找房间 " + code;
+    const auto now = Clock::now();
+    deadline_ = now + std::chrono::seconds(5);
+    nextSearch_ = now + std::chrono::milliseconds(150);
+    discovery_.search(code_, true);  // 同机双开无需向局域网广播。
     return true;
 }
 
 inline bool CoopSession::join(const std::string& address, std::uint16_t port) {
     reset();
-
     if (!initNetwork()) {
         fail("网络初始化失败");
         return false;
     }
+    port_ = port;
+    return connectHost(address);
+}
 
-    if (!peer_.connectTo(address, port)) {
+inline bool CoopSession::connectHost(const std::string& address) {
+    discovery_.close();
+    deadline_ = Clock::now() + std::chrono::seconds(8);
+    if (!peer_.connectTo(address, port_)) {
         fail("目标地址无效：" + address);
         return false;
     }
 
     role_ = NetRole::Guest;
     session_ = SessionState::Connecting;
-    status_ = "正在连接 " + address + ":" + std::to_string(port);
+    status_ = "正在连接 " + address + ":" + std::to_string(port_);
     return true;
 }
 
@@ -207,11 +256,32 @@ inline void CoopSession::update() {
         return;
     }
 
+    const auto now = Clock::now();
+    if (session_ == SessionState::Searching) {
+        const auto host = discovery_.findHost(code_);
+        if (!host.empty()) {
+            connectHost(host);
+        } else if (now >= deadline_) {
+            fail("未找到房间，请核对房间号和局域网，或输入房主 IP");
+        } else if (now >= nextSearch_) {
+            discovery_.search(code_, false);
+            nextSearch_ = now + std::chrono::milliseconds(700);
+        }
+        return;
+    }
+    if ((session_ == SessionState::Connecting || session_ == SessionState::Handshake) &&
+        now >= deadline_) {
+        fail("连接超时，请检查两台设备是否在同一局域网");
+        return;
+    }
+
     // 房主：在监听阶段每帧检查有没有新连接。
     if (role_ == NetRole::Host && session_ == SessionState::Listening) {
+        if (!code_.empty()) discovery_.respond(code_);
         TcpSocket incoming = listener_.accept();
         if (incoming.valid()) {
             peer_ = std::move(incoming);
+            deadline_ = now + std::chrono::seconds(8);
             channel_.reset();
             session_ = SessionState::Handshake;
             status_ = "客人已连接，正在握手";
@@ -222,7 +292,9 @@ inline void CoopSession::update() {
     // 客人：等待非阻塞连接完成。
     if (role_ == NetRole::Guest && session_ == SessionState::Connecting) {
         if (peer_.hasConnected()) {
-            sendToPeer(makeMessage(msg::kHello, std::to_string(kProtocolVersion)));
+            // IP 直连沿用原协议，房间号加入时再次确认房间没有被重建。
+            const auto suffix = code_.empty() ? std::string() : " " + code_;
+            sendToPeer(makeMessage(msg::kHello, std::to_string(kProtocolVersion) + suffix));
             session_ = SessionState::Handshake;
             status_ = "已连接，等待房主确认";
         } else if (!peer_.valid()) {
@@ -242,24 +314,26 @@ inline void CoopSession::update() {
     for (const auto& raw : messages) {
         handleMessage(raw);
         // 处理某条消息时可能已经主动断开，后续消息就不用再处理了。
-        if (session_ == SessionState::Closed) return;
+        if (!peer_.valid()) return;
     }
 
     channel_.flush(peer_);
 
-    if (closed && session_ != SessionState::Closed) {
+    if (closed && peer_.valid()) {
         fail("对方已离开房间");
     }
 }
 
 inline void CoopSession::close() {
-    if (peer_.valid() && session_ != SessionState::Closed) {
+    if (peer_.valid() && session_ == SessionState::Ready) {
         // 尽力通知对方，发不出去也无所谓，后面会直接关闭套接字。
         sendToPeer(makeMessage(msg::kBye));
     }
 
     peer_.close();
     listener_.close();
+    discovery_.close();
+    code_.clear();
     channel_.reset();
     session_ = SessionState::Closed;
     status_ = "已离开房间";
@@ -268,6 +342,8 @@ inline void CoopSession::close() {
 inline void CoopSession::fail(const std::string& reason) {
     peer_.close();
     listener_.close();
+    discovery_.close();
+    code_.clear();
     channel_.reset();
     session_ = SessionState::Closed;
     status_ = reason;
@@ -294,9 +370,18 @@ inline void CoopSession::handleMessage(const std::string& raw) {
 
     // ---------------- 房主收到客人的消息 ----------------
     if (role_ == NetRole::Host) {
-        if (message.type == msg::kHello) {
+        if (message.type == msg::kHello && session_ == SessionState::Handshake) {
+            const auto hello = parseMessage(message.payload);
+            if (!hello.payload.empty() && hello.payload != code_) {
+                sendToPeer(makeMessage(msg::kReject, "房间号已失效"));
+                peer_.close();
+                channel_.reset();
+                session_ = SessionState::Listening;
+                status_ = "等待另一位玩家加入";
+                return;
+            }
             int version = 0;
-            if (!parseNumber(message.payload, version) ||
+            if (!parseNumber(hello.type, version) ||
                 version != kProtocolVersion) {
                 // 版本不一致时直接拒绝，避免双方用不同格式互相误解。
                 sendToPeer(makeMessage(msg::kReject, "协议版本不一致"));
@@ -304,6 +389,8 @@ inline void CoopSession::handleMessage(const std::string& raw) {
                 return;
             }
 
+            discovery_.close();
+            listener_.close();
             sendToPeer(makeMessage(msg::kWelcome, "1"));
             session_ = SessionState::Ready;
             status_ = "客人已加入房间";
@@ -312,7 +399,7 @@ inline void CoopSession::handleMessage(const std::string& raw) {
             return;
         }
 
-        if (message.type == msg::kCommand) {
+        if (message.type == msg::kCommand && session_ == SessionState::Ready) {
             handleCommand(message.payload);
             return;
         }

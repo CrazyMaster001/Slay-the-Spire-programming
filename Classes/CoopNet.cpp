@@ -10,6 +10,8 @@
 #  include <winsock2.h>
 #  include <ws2tcpip.h>
 #  include <windows.h>
+#  include <iphlpapi.h>
+#  pragma comment(lib, "iphlpapi.lib")
 // 让 MSVC 自动链接 Winsock 库，省去改工程文件的麻烦。
 #  pragma comment(lib, "ws2_32.lib")
 using NativeSocket = SOCKET;
@@ -17,6 +19,8 @@ using NativeSocket = SOCKET;
 #  include <arpa/inet.h>
 #  include <fcntl.h>
 #  include <netdb.h>
+#  include <ifaddrs.h>
+#  include <net/if.h>
 #  include <netinet/in.h>
 #  include <sys/select.h>
 #  include <sys/socket.h>
@@ -24,6 +28,7 @@ using NativeSocket = SOCKET;
 using NativeSocket = int;
 #endif
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -101,45 +106,178 @@ void shutdownNetwork() {
 #endif
 }
 
+namespace {
+struct LanInterface {
+    std::uint32_t ip;
+    std::uint32_t mask;
+    bool preferred;
+};
+
+std::string ipText(std::uint32_t ip) {
+    return std::to_string(ip >> 24) + "." + std::to_string((ip >> 16) & 255) +
+           "." + std::to_string((ip >> 8) & 255) + "." + std::to_string(ip & 255);
+}
+
+std::vector<LanInterface> interfaces() {
+    std::vector<LanInterface> result;
+    auto add = [&](const sockaddr* address, std::uint32_t mask, bool preferred) {
+        if (!address || address->sa_family != AF_INET) return;
+        const auto ip = ntohl(reinterpret_cast<const sockaddr_in*>(address)->sin_addr.s_addr);
+        if (!ip || (ip >> 24) == 127 || (ip >> 24) >= 224) return;
+        // 自动分配的链路本地地址排在正常地址之后。
+        result.push_back({static_cast<std::uint32_t>(ip), mask,
+                          preferred && (ip >> 16) != 0xa9fe});
+    };
+#if defined(_WIN32)
+    ULONG bytes = 15000;
+    std::vector<unsigned char> buffer(bytes);
+    IP_ADAPTER_ADDRESSES* adapters = nullptr;
+    ULONG rc = ERROR_BUFFER_OVERFLOW;
+    for (int retry = 0; retry < 3 && rc == ERROR_BUFFER_OVERFLOW; ++retry) {
+        buffer.resize(bytes);
+        adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
+        rc = GetAdaptersAddresses(AF_INET, GAA_FLAG_INCLUDE_GATEWAYS, nullptr, adapters, &bytes);
+    }
+    if (rc != NO_ERROR) return {};
+    for (auto a = adapters; a; a = a->Next) {
+        if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK ||
+            a->IfType == IF_TYPE_TUNNEL || a->IfType == IF_TYPE_PPP) continue;
+        for (auto u = a->FirstUnicastAddress; u; u = u->Next) {
+            const unsigned prefix = u->OnLinkPrefixLength;
+            if (!prefix || prefix > 32) continue;
+            add(u->Address.lpSockaddr, 0xffffffffu << (32 - prefix),
+                a->FirstGatewayAddress != nullptr);
+        }
+    }
+#else
+    ifaddrs* list = nullptr;
+    if (getifaddrs(&list) != 0) return {};
+    for (auto a = list; a; a = a->ifa_next) {
+        const auto flags = a->ifa_flags;
+        if (!(flags & IFF_UP) || !(flags & IFF_RUNNING) || !(flags & IFF_BROADCAST) ||
+            (flags & (IFF_LOOPBACK | IFF_POINTOPOINT)) || !a->ifa_addr ||
+            a->ifa_addr->sa_family != AF_INET || !a->ifa_netmask) continue;
+        const std::string name = a->ifa_name;
+        const bool physical = name.find("en") == 0 || name.find("eth") == 0 ||
+                              name.find("wl") == 0;
+        const auto mask = reinterpret_cast<const sockaddr_in*>(a->ifa_netmask);
+        add(a->ifa_addr, ntohl(mask->sin_addr.s_addr), physical);
+    }
+    freeifaddrs(list);
+#endif
+    std::stable_partition(result.begin(), result.end(),
+                          [](const LanInterface& net) { return net.preferred; });
+    return result;
+}
+
+void sendDatagram(SocketHandle fd, const sockaddr_in& target, const std::string& text) {
+    ::sendto(toNative(fd), text.data(), static_cast<int>(text.size()), 0,
+             reinterpret_cast<const sockaddr*>(&target), sizeof(target));
+}
+
+// 每帧限制收包次数，避免大量无关数据卡住主循环。
+template<class OnMatch>
+void receiveMatches(SocketHandle fd, const std::string& expected, OnMatch match) {
+    if (fd == -1) return;
+    for (int i = 0; i < 16; ++i) {
+        sockaddr_in source{};
+#if defined(_WIN32)
+        int size = sizeof(source);
+#else
+        socklen_t size = sizeof(source);
+#endif
+        char bytes[64];
+        const auto n = ::recvfrom(toNative(fd), bytes, sizeof(bytes), 0,
+                                  reinterpret_cast<sockaddr*>(&source), &size);
+        if (n < 0) break;
+        if (static_cast<std::size_t>(n) == expected.size() &&
+            std::memcmp(bytes, expected.data(), expected.size()) == 0 && match(source)) break;
+    }
+}
+}  // namespace
+
+std::vector<std::string> localAddresses() {
+    std::vector<std::string> result;
+    for (const auto& net : interfaces()) {
+        const auto text = ipText(net.ip);
+        if (std::find(result.begin(), result.end(), text) == result.end()) result.push_back(text);
+    }
+    return result;
+}
+
 std::string localAddress() {
-    // 思路：先取主机名，再用 getaddrinfo 反查地址，
-    // 挑第一个既不是回环、也不是 IPv6 的地址。
-    // 这样在同时装了虚拟网卡的机器上，通常也能给出真实局域网 IP。
-    char hostname[256] = {0};
-    if (gethostname(hostname, sizeof(hostname) - 1) != 0) {
-        return "127.0.0.1";
+    const auto addresses = localAddresses();
+    return addresses.empty() ? std::string() : addresses.front();
+}
+
+bool validIPv4(const std::string& address) {
+    if (address.empty() || address.size() > 15 ||
+        address.find_first_not_of("0123456789.") != std::string::npos) return false;
+    in_addr ip{};
+    if (::inet_pton(AF_INET, address.c_str(), &ip) != 1) return false;
+    const auto first = ntohl(ip.s_addr) >> 24;
+    return first > 0 && first < 224;
+}
+
+bool validRoomCode(const std::string& code) {
+    return code.size() == 6 && code.find_first_not_of("0123456789") == std::string::npos;
+}
+
+bool RoomDiscovery::open(std::uint16_t port, bool hosting) {
+    close();
+    port_ = port;
+    fd_ = static_cast<SocketHandle>(::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP));
+    if (fd_ == -1) return false;
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_port = htons(hosting ? port : 0);
+    int enable = 1;
+    if (!setNonBlocking(fd_) ||
+        (!hosting && ::setsockopt(toNative(fd_), SOL_SOCKET, SO_BROADCAST,
+                                  reinterpret_cast<const char*>(&enable), sizeof(enable)) != 0) ||
+        ::bind(toNative(fd_), reinterpret_cast<sockaddr*>(&local), sizeof(local)) != 0) {
+        close();
+        return false;
     }
+    return true;
+}
 
-    addrinfo hints{};
-    hints.ai_family = AF_INET;         // 只要 IPv4
-    hints.ai_socktype = SOCK_STREAM;
+void RoomDiscovery::close() {
+    closeNative(fd_);
+    fd_ = -1;
+}
 
-    addrinfo* result = nullptr;
-    if (getaddrinfo(hostname, nullptr, &hints, &result) != 0 || result == nullptr) {
-        return "127.0.0.1";
+void RoomDiscovery::search(const std::string& code, bool localOnly) {
+    sockaddr_in target{};
+    target.sin_family = AF_INET;
+    target.sin_port = htons(port_);
+    const std::string query = "EMBER1 FIND " + code;
+    target.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sendDatagram(fd_, target, query);
+    if (localOnly) return;
+    // 按实际网卡的子网掩码广播，不假定网络是 192.168.x.x 或 /24。
+    for (const auto& net : interfaces()) {
+        if (net.mask == 0 || ~net.mask < 3u) continue;
+        target.sin_addr.s_addr = htonl(net.ip | ~net.mask);
+        sendDatagram(fd_, target, query);
     }
+}
 
-    std::string found = "127.0.0.1";
-    for (addrinfo* it = result; it != nullptr; it = it->ai_next) {
-        if (it->ai_family != AF_INET) continue;
-        const auto* addr = reinterpret_cast<const sockaddr_in*>(it->ai_addr);
-        // 把 4 字节网络序地址转成点分十进制字符串。
-        const std::uint32_t value = ntohl(addr->sin_addr.s_addr);
-        // 跳过 127.x.x.x 回环地址。
-        if ((value >> 24) == 127) continue;
-        // 手动把 4 个字节拼成点分十进制。
-        // 不直接用 inet_ntop：部分 MinGW 版本的 ws2tcpip.h 没有声明它，
-        // 自己拼一行反而更可移植。
-        const auto* bytes = reinterpret_cast<const unsigned char*>(&addr->sin_addr.s_addr);
-        char text[32] = {0};
-        std::snprintf(text, sizeof(text), "%u.%u.%u.%u",
-                      bytes[0], bytes[1], bytes[2], bytes[3]);
-        found = text;
-        break;
-    }
+void RoomDiscovery::respond(const std::string& code) {
+    receiveMatches(fd_, "EMBER1 FIND " + code, [&](const sockaddr_in& source) {
+        sendDatagram(fd_, source, "EMBER1 ROOM " + code);
+        return false;
+    });
+}
 
-    freeaddrinfo(result);
-    return found;
+std::string RoomDiscovery::findHost(const std::string& code) {
+    std::string host;
+    receiveMatches(fd_, "EMBER1 ROOM " + code, [&](const sockaddr_in& source) {
+        if (ntohs(source.sin_port) != port_) return false;
+        host = ipText(ntohl(source.sin_addr.s_addr));
+        return true;
+    });
+    return host;
 }
 
 TcpSocket::~TcpSocket() {

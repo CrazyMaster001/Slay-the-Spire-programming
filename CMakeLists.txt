@@ -138,9 +138,9 @@ set_target_properties(${APP_NAME} PROPERTIES
 target_link_libraries(${APP_NAME} cocos2d)
 
 # 双人联机的网络层使用系统自带的 socket。
-# Windows 必须额外链接 ws2_32，其他平台把 socket 放在 libc 里，无需额外处理。
+# Windows 使用 Winsock 连接房间，用 IP Helper 读取活动网卡。
 if(WINDOWS)
-    target_link_libraries(${APP_NAME} ws2_32)
+    target_link_libraries(${APP_NAME} ws2_32 iphlpapi)
 endif()
 
 target_include_directories(${APP_NAME}

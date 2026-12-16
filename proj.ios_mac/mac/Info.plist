@@ -28,6 +28,8 @@
 	<string>${MACOSX_DEPLOYMENT_TARGET}</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2013. All rights reserved.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于查找同一局域网内的双人房间并连接另一位玩家。</string>
 	<key>NSMainNibFile</key>
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>

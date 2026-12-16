@@ -98,8 +98,14 @@ bool HelloWorld::init()
         this->addChild(sprite, 0);
     }
 
-    //选择地图
-    //创建图片按钮
+    // 从底部向上排列，按完整的按钮点击区域预留间距。
+    const Size buttonSize(240.0f, 80.0f);
+    const float centerX = origin.x + visibleSize.width / 2.0f;
+    const float gap = 6.0f;
+    const float musicCenterY = origin.y + 4.0f + buttonSize.height / 2.0f;
+    const float coopCenterY = musicCenterY + buttonSize.height + gap;
+    const float chooseCenterY = coopCenterY + buttonSize.height + gap;
+
     auto button = ui::Button::create("Button-01-ChooseMap.png");
 
     // 设置按钮上的文字
@@ -111,13 +117,8 @@ bool HelloWorld::init()
 
     // 设置按钮大小，图片会适配这个尺寸
     button->ignoreContentAdaptWithSize(false);
-    button->setContentSize(Size(240, 80));
-
-    // 放在画面中央的下方
-    button->setPosition(Vec2(
-        origin.x + visibleSize.width / 2,
-        origin.y + visibleSize.height / 3.5
-    ));
+    button->setContentSize(buttonSize);
+    button->setPosition(Vec2(centerX, chooseCenterY));
 
     // 按下时显示缩放反馈
     button->setPressedActionEnabled(true);
@@ -135,20 +136,6 @@ bool HelloWorld::init()
 
     this->addChild(button, 2);
 
-    const float centerX = origin.x + visibleSize.width / 2.0f;
-
-    const float chooseCenterY =
-        origin.y + visibleSize.height / 3.5f;
-    const float chooseHalfHeight = 80.0f / 2.0f;
-
-    const float buttonHeight = 80.0f;
-    const float buttonHalfHeight = buttonHeight / 2.0f;
-    const float gap = 6.0f;          // 按钮之间的空隙
-
-    // 双人合作入口：紧跟在“选择关卡”下方。
-    const float coopCenterY =
-        chooseCenterY - chooseHalfHeight - gap - buttonHalfHeight;
-
     auto coopButton = ui::Button::create("Button-01-ChooseMap.png");
 
     coopButton->setTitleFontName(uiFontName());
@@ -156,7 +143,7 @@ bool HelloWorld::init()
     coopButton->setTitleText("双人合作");
     coopButton->setTitleColor(Color3B::BLACK);
     coopButton->ignoreContentAdaptWithSize(false);
-    coopButton->setContentSize(Size(240, buttonHeight));
+    coopButton->setContentSize(buttonSize);
 
     coopButton->setPosition(Vec2(centerX, coopCenterY));
 
@@ -172,16 +159,6 @@ bool HelloWorld::init()
 
     this->addChild(coopButton, 2);
 
-    // 音乐设置再往下排一个位置。
-    float musicCenterY =
-        coopCenterY - buttonHalfHeight - gap - buttonHalfHeight;
-
-    // 下边缘至少留 4 像素，避免贴到屏幕最底部。
-    const float minCenterY = origin.y + buttonHalfHeight + 4.0f;
-    if (musicCenterY < minCenterY) {
-        musicCenterY = minCenterY;
-    }
-
     auto musicButton = ui::Button::create("Button-01-ChooseMap.png");
 
     musicButton->setTitleFontName(uiFontName());
@@ -189,7 +166,7 @@ bool HelloWorld::init()
     musicButton->setTitleText("音乐设置");
     musicButton->setTitleColor(Color3B::BLACK);
     musicButton->ignoreContentAdaptWithSize(false);
-    musicButton->setContentSize(Size(240, 80));
+    musicButton->setContentSize(buttonSize);
 
     musicButton->setPosition(Vec2(centerX, musicCenterY));
 
