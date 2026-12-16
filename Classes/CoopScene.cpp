@@ -74,7 +74,13 @@ public:
         const std::string key = renderKey();
         if (key != lastKey_) {
             lastKey_ = key;
+            // 新状态到达，解锁下一次操作。
+            pending_ = false;
+            // 先根据新旧状态差算出立绘动作和伤害浮字，再重绘。
+            preparePresentation();
             render();
+            // 浮字要加在新建的界面之上，所以放在 render 之后。
+            playFeedback();
         }
     }
 
@@ -155,6 +161,10 @@ private:
 
     void render() {
         removeAllChildren();
+
+        // 上一帧创建的提示标签已经随子节点一起销毁，
+        // 这里把指针清空，避免拖拽回调访问到野指针。
+        hint_ = nullptr;
 
         // 背景铺满整个设计区域。
         auto background = LayerColor::create(kBackground, kWidth, kHeight);
@@ -333,20 +343,33 @@ private:
             const float centerX = i == 0 ? 300.0f : 800.0f;
             const PlayerSlot& slot = state.players[i];
 
-            panel({centerX - 185, 330}, {370, 235}, kPanel);
+            panel({centerX - 185, 300}, {370, 265}, kPanel);
             text(i == 0 ? "房主" : "客人", 19, {centerX, 545}, kHintColor);
 
             const bool chosen = slot.role != TowerRole::Legacy;
-            text(chosen ? towerRoleName(slot.role) : "尚未选择角色",
-                 30, {centerX, 495}, chosen ? Color3B::WHITE : kHintColor);
 
+            // 已选角色时在卡片里画出角色立绘，和单机选角界面保持一致。
             if (chosen) {
-                text("生命 " + std::to_string(slot.maxHp), 20, {centerX, 455}, kHintColor);
-                text(slot.loadout().cards.empty() ? "" : "",
-                     1, {centerX, 430});
+                auto holder = Node::create();
+                holder->setPosition({centerX, 432});
+                addChild(holder, 2);
+                battle::actor(holder, battle::heroLook(slot.role),
+                              battle::Motion::Idle, false);
+                if (auto node = holder->getChildByName("hero")) {
+                    node->setPosition(Vec2::ZERO);
+                    node->setScale(0.5f);
+                }
             }
 
-            text(slot.ready ? "已准备" : "未准备", 21, {centerX, 365},
+            text(chosen ? towerRoleName(slot.role) : "尚未选择角色",
+                 28, {centerX, 380}, chosen ? Color3B::WHITE : kHintColor);
+
+            if (chosen) {
+                text("生命 " + std::to_string(slot.maxHp), 20,
+                     {centerX, 352}, kHintColor);
+            }
+
+            text(slot.ready ? "已准备" : "未准备", 21, {centerX, 322},
                  slot.ready ? kGoodColor : kHintColor);
         }
 
@@ -466,7 +489,220 @@ private:
 
     // ==================== 战斗 ====================
 
+    // ==================== 战斗 ====================
+
+    // 把角色立绘画到指定横坐标。
+    // battle::actor 会把节点固定放在 230/865 并命名为 hero/enemy，
+    // 这里画完立刻改名并挪位置，避免三个单位互相覆盖。
+    void drawActorAt(TowerRole role, battle::Motion motion, float x,
+                     bool facingLeft, const std::string& name) {
+        battle::actor(this, battle::heroLook(role), motion, facingLeft);
+        const char* source = facingLeft ? "enemy" : "hero";
+        if (auto node = getChildByName(source)) {
+            node->setPosition({x, 420});
+            node->setName(name);
+        }
+    }
+
+    void drawEnemyAt(const CoopState& state, battle::Motion motion, float x) {
+        battle::actor(this, enemyLook(state), motion, false);
+        if (auto node = getChildByName("hero")) {
+            node->setPosition({x, 420});
+            node->setName("coop-enemy");
+        }
+    }
+
+    battle::Look enemyLook(const CoopState& state) const {
+        if (state.campaign.current == Campaign::Boss) return battle::Look::Monarch;
+        if (state.campaign.current == Campaign::Elite) return battle::Look::Elite;
+        return state.enemyVariant ? battle::Look::Sentry : battle::Look::Warden;
+    }
+
+    // 生命条：名字 + 当前/上限 + 进度条。
+    void meter(float x, const std::string& name, int value, int maximum,
+               Color4B color) {
+        text(name + "   " + std::to_string(value) + " / " +
+                 std::to_string(maximum),
+             21, {x, 628});
+        panel({x - 120, 606}, {240, 8}, {54, 60, 76, 255});
+        if (value > 0 && maximum > 0) {
+            panel({x - 120, 606},
+                  {240.0f * value / maximum, 8}, color);
+        }
+    }
+
+    // 敌人意图文本，攻击和增益两种格式。
+    std::string intentText(const CoopState& state) const {
+        std::string out;
+        if (state.intent.hits > 0) {
+            out = "攻击 " + std::to_string(state.intent.damage);
+            if (state.intent.hits > 1) {
+                out += " × " + std::to_string(state.intent.hits);
+            }
+        } else {
+            if (state.intent.guard > 0) {
+                out = "格挡 +" + std::to_string(state.intent.guard);
+            }
+            if (state.intent.strengthGain > 0) {
+                if (!out.empty()) out += " / ";
+                out += "力量 +" + std::to_string(state.intent.strengthGain);
+            }
+        }
+        return out.empty() ? "蓄势" : out;
+    }
+
+    // 在状态副本上试打一张牌，算出实际效果，供拖动时预览。
+    // 不改动真实状态。
+    std::string cardPreview(const CoopState& state, int index) {
+        CoopState copy = state;
+        const int actor = copy.actor;
+        const int beforeEnemy = copy.enemy;
+        const int beforeBlock = copy.players[actor].block;
+        const int beforePoison = copy.enemyPoison;
+
+        std::string reason;
+        if (!copy.playCard(index, reason)) return reason;
+
+        std::string out;
+        const int damage = beforeEnemy - copy.enemy;
+        if (damage > 0) out += "伤害 " + std::to_string(damage);
+
+        const int block = copy.players[actor].block - beforeBlock;
+        if (block > 0) {
+            out += (out.empty() ? "" : " · ") + ("格挡 " + std::to_string(block));
+        }
+
+        const int poison = copy.enemyPoison - beforePoison;
+        if (poison > 0) {
+            out += (out.empty() ? "" : " · ") + ("中毒 " + std::to_string(poison));
+        }
+        return out.empty() ? "无直接效果" : out;
+    }
+
+    // 判断现在能不能打这张牌，不改变真实状态。
+    bool canPlayNow(const CoopState& state, int index, std::string& reason) {
+        if (!state.isPlayerTurn(session_.myPlayerIndex())) {
+            reason = "还没轮到你行动";
+            return false;
+        }
+        CoopState copy = state;
+        return copy.playCard(index, reason);
+    }
+
+    // 给一张手牌加上拖动与点击出牌。
+    // 交互逻辑与单机 attachCard 一致，只是出牌改走 CoopSession。
+    void attachCoopCard(int index, const spire::CardDefinition& card,
+                        Vec2 origin, bool interactive, int actorIndex) {
+        const auto& actorSlot = session_.view().players[actorIndex];
+        auto face = battle::cardFace(card, card.energyCost <= actorSlot.energy);
+        face->setName("coop-hand-" + std::to_string(index));
+        face->setPosition(origin);
+        addChild(face, 4);
+
+        if (!interactive) return;
+
+        const bool offensive = card.damage > 0 || card.poison > 0;
+        // 攻击和毒牌拖到中间敌人；防御牌拖到自己的立绘。
+        const Rect target = offensive
+            ? Rect(430, 320, 240, 240)
+            : (actorIndex == 0 ? Rect(80, 320, 240, 240)
+                               : Rect(780, 320, 240, 240));
+
+        auto glow = DrawNode::create();
+        glow->setVisible(false);
+        addChild(glow, 5);
+
+        auto listen = EventListenerTouchOneByOne::create();
+        listen->setSwallowTouches(true);
+
+        listen->onTouchBegan = [=](Touch* touch, Event*) {
+            if (pending_) return false;
+            if (!face->getBoundingBox().containsPoint(
+                    convertToNodeSpace(touch->getLocation()))) {
+                return false;
+            }
+
+            std::string reason;
+            if (!canPlayNow(session_.view(), index, reason)) {
+                if (hint_) hint_->setString(reason);
+                return false;
+            }
+
+            pending_ = true;
+            movedCard_ = false;
+            dragStart_ = convertToNodeSpace(touch->getLocation());
+            face->stopAllActions();
+            face->setPosition(origin);
+            face->setLocalZOrder(7);
+            face->setScale(1.08f);
+
+            glow->setVisible(true);
+            glow->clear();
+            glow->drawRect(target.origin, target.origin + Vec2(240, 240),
+                           battle::tint(0xffcc7c));
+            if (hint_) {
+                hint_->setString(
+                    (offensive ? "拖到敌人  ·  " : "拖到自己  ·  ") +
+                    cardPreview(session_.view(), index));
+            }
+            return true;
+        };
+
+        listen->onTouchMoved = [=](Touch* touch, Event*) {
+            const Vec2 point = convertToNodeSpace(touch->getLocation());
+            if (point.distance(dragStart_) > 10) movedCard_ = true;
+            if (!movedCard_) return;
+
+            face->setPosition(point + Vec2(0, -44));
+            face->setScale(.76f);
+
+            const bool matched = target.containsPoint(point);
+            glow->clear();
+            if (matched) {
+                glow->drawSolidRect(target.origin, target.origin + Vec2(240, 240),
+                                    battle::tint(0x6aface, .14f));
+            }
+            glow->drawRect(target.origin, target.origin + Vec2(240, 240),
+                           battle::tint(matched ? 0x7bffcb : 0xffcc7c));
+        };
+
+        auto finish = [=](Touch* touch, bool cancel) {
+            const Vec2 point = convertToNodeSpace(touch->getLocation());
+            const bool tap = !movedCard_ && point.distance(dragStart_) <= 10;
+
+            glow->setVisible(false);
+            face->setLocalZOrder(4);
+            pending_ = false;
+
+            if (!cancel && (tap || target.containsPoint(point))) {
+                std::string reason;
+                if (!session_.playCard(index, reason)) {
+                    if (hint_) hint_->setString(reason);
+                    face->runAction(Spawn::create(
+                        EaseSineOut::create(MoveTo::create(.15f, origin)),
+                        ScaleTo::create(.15f, 1), nullptr));
+                }
+                return;
+            }
+
+            if (hint_) {
+                hint_->setString(cancel || point.y < 300
+                    ? "已取消出牌" : "目标不对，卡牌已收回");
+            }
+            face->runAction(Spawn::create(
+                EaseSineOut::create(MoveTo::create(.15f, origin)),
+                ScaleTo::create(.15f, 1), nullptr));
+        };
+
+        listen->onTouchEnded = [finish](Touch* touch, Event*) { finish(touch, false); };
+        listen->onTouchCancelled = [finish](Touch* touch, Event*) { finish(touch, true); };
+        getEventDispatcher()->addEventListenerWithSceneGraphPriority(listen, face);
+    }
+
     void renderFight(const CoopState& state) {
+        // 战斗背景：两侧光环和石柱，和单机同一套。
+        battle::backdrop(this);
+
         // 顶部信息条。
         panel({0, 655}, {kWidth, 45}, {18, 26, 40, 255});
         text(
@@ -476,21 +712,100 @@ private:
             22, {550, 678}, kTitleColor
         );
 
-        // 三名单位：左玩家0、中敌人、右玩家1。
-        renderPlayerPanel(state, 0, {150, 330});
-        renderPlayerPanel(state, 1, {950, 330});
-        renderEnemyPanel(state, {550, 330});
+        // 三名单位的立绘：左房主、中敌人、右客人。
+        drawActorAt(state.players[0].role,
+                    state.players[0].alive() ? motionP0_ : battle::Motion::Fall,
+                    200.0f, false, "coop-p0");
+        drawActorAt(state.players[1].role,
+                    state.players[1].alive() ? motionP1_ : battle::Motion::Fall,
+                    900.0f, true, "coop-p1");
+        drawEnemyAt(state,
+                    state.enemy > 0 ? motionEnemy_ : battle::Motion::Fall,
+                    550.0f);
 
-        // 当前行动者提示。
+        // 三条生命条。
+        meter(200.0f, towerRoleName(state.players[0].role),
+              state.players[0].hp, state.players[0].maxHp, {96, 203, 181, 255});
+        meter(550.0f, state.enemyName(), state.enemy,
+              state.campaign.enemyHp(), {239, 118, 106, 255});
+        meter(900.0f, towerRoleName(state.players[1].role),
+              state.players[1].hp, state.players[1].maxHp, {96, 203, 181, 255});
+
+        // 每个单位的格挡 / 能量 / 中毒 / 遗物。
+        for (int i = 0; i < kPlayers; ++i) {
+            const PlayerSlot& slot = state.players[i];
+            const float x = i == 0 ? 200.0f : 900.0f;
+            text("格挡 " + std::to_string(slot.block) +
+                     "   能量 " + std::to_string(slot.energy),
+                 19, {x, 372}, {147, 212, 248});
+
+            if (slot.poison > 0) {
+                text("中毒 " + std::to_string(slot.poison), 17,
+                     {x, 348}, kPoisonColor);
+            }
+
+            // 故障机器人的过载提示，和单机一致：
+            // 告诉玩家现在格挡够不够触发专属机制。
+            if (slot.role == TowerRole::FaultBot && slot.alive()) {
+                const bool ready = slot.block >= 5;
+                text(ready ? "过载就绪（-5 格挡，+8 伤害）"
+                           : "满 5 格挡触发过载",
+                     14, {x, 330}, ready ? kGoodColor : kHintColor);
+            }
+
+            // 遗物名字直接列在角色下方，替代单机的遗物面板按钮。
+            std::string relicText;
+            for (const auto& info : slot.relics.getRelicInfos()) {
+                if (!relicText.empty()) relicText += " ";
+                relicText += "[" + info.name + "]";
+            }
+            if (!relicText.empty()) {
+                text(relicText, 13, {x, 596}, {190, 190, 150});
+            }
+        }
+        text("格挡 " + std::to_string(state.enemyBlock) +
+                 "   力量 " + std::to_string(state.enemyStrength) +
+                 "   毒 " + std::to_string(state.enemyPoison),
+             19, {550, 372}, {236, 194, 163});
+
+        // 敌人意图和攻击目标。
+        text("敌方意图  " + intentText(state), 21, {550, 335},
+             {255, 185, 138});
+        text("目标：" + std::string(towerRoleName(
+                 state.players[state.intentTarget].role)),
+             17, {550, 310}, {230, 170, 150});
+
+        // 当前行动者。
         const int actor = state.actor;
         const bool mine = session_.myPlayerIndex() == actor;
         text(
             std::string("当前行动：") + towerRoleName(state.players[actor].role) +
             (mine ? "（你）" : "（等待对方）"),
-            21, {550, 610}, mine ? kGoodColor : kHintColor
+            20, {550, 285}, mine ? kGoodColor : kHintColor
         );
 
-        // 手牌区：只显示当前行动者的手牌。
+        // 战斗日志：左侧最近 3 条，过宽时自动缩小。
+        if (!state.log.empty()) {
+            text("战斗日志", 15, {150, 340}, {110, 124, 146});
+            const int shown = 3;
+            const int first = std::max(
+                0, static_cast<int>(state.log.size()) - shown);
+            float y = 316.0f;
+            for (int i = first; i < static_cast<int>(state.log.size()); ++i) {
+                const auto prefix = state.log[i].find(']');
+                auto line = text(
+                    prefix == std::string::npos
+                        ? state.log[i]
+                        : state.log[i].substr(prefix + 1),
+                    16, {150, y}, {179, 194, 211});
+                if (line->getContentSize().width > 300) {
+                    line->setScale(300 / line->getContentSize().width);
+                }
+                y -= 24.0f;
+            }
+        }
+
+        // 手牌：显示当前行动者的手牌，只有轮到自己时才能操作。
         const PlayerSlot& handOwner = state.players[actor];
         const int count = static_cast<int>(handOwner.hand.size());
         if (count > 0) {
@@ -498,145 +813,104 @@ private:
             for (int i = 0; i < count; ++i) {
                 const int cardIndex = handOwner.hand[i];
                 const auto& card = handOwner.loadout().cards[cardIndex];
-                const bool affordable = handOwner.energy >= card.energyCost;
-
-                auto face = battle::cardFace(card, affordable);
-                face->setPosition({left + i * 192.0f, 150});
-                addChild(face, 2);
-
-                if (mine) {
-                    // 卡面本身也做成按钮，点一下就出牌。
-                    button(" ", {left + i * 192.0f, 150},
-                           [this, i] {
-                               std::string reason;
-                               if (!session_.playCard(i, reason)) {
-                                   message_ = reason;
-                               } else {
-                                   message_.clear();
-                               }
-                           }, 1);
-                }
+                attachCoopCard(i, card, {left + i * 192.0f, 165.0f}, mine, actor);
             }
         }
 
-        // 结束回合按钮只对当前行动者有效。
+        // 底部：能量、牌堆、操作提示、结束回合。
+        const PlayerSlot& me = state.players[session_.myPlayerIndex()];
+        text("能量 " + std::to_string(me.energy) + " / " +
+                 std::to_string(me.loadout().maxEnergy) +
+                 "   抽牌堆 " + std::to_string(me.drawPile.size()) +
+                 "   弃牌堆 " + std::to_string(me.discard.size()),
+             18, {170, 58}, kEnergyColor);
+
+        hint_ = text("攻击和毒牌拖到敌人，防御拖到自己。也可点牌。",
+                     17, {550, 58}, kHintColor);
+        hint_->setName("battleHint");
+
         if (mine) {
-            button("结束回合  →", {960, 70}, [this] {
+            button("结束回合  →", {960, 58}, [this] {
                 if (!session_.endTurn()) {
-                    message_ = "现在还不能结束回合";
+                    if (hint_) hint_->setString("现在还不能结束回合");
                 }
             }, 22);
         } else {
-            text("等待对方结束回合…", 19, {960, 70}, kHintColor);
+            text("等待对方结束回合…", 18, {940, 58}, kHintColor);
         }
-
-        // 战斗日志：显示最近 6 条，越靠下越新。
-        text("战斗日志", 16, {150, 300}, {130, 146, 170});
-        const int shown = 6;
-        const int first = std::max(0, static_cast<int>(state.log.size()) - shown);
-        float y = 278.0f;
-        for (int i = first; i < static_cast<int>(state.log.size()); ++i) {
-            text(state.log[i], 15, {150, y}, {150, 166, 188});
-            y -= 19.0f;
-        }
-
-        // 操作反馈（例如"能量不足"）。
-        if (!message_.empty()) {
-            text(message_, 19, {550, 40}, kWarnColor);
-        }
-
-        // 自己的能量和格挡，单独在右下角强调一下。
-        const PlayerSlot& me = state.players[session_.myPlayerIndex()];
-        text("你的能量 " + std::to_string(me.energy), 21, {960, 545}, kEnergyColor);
-        text("你的格挡 " + std::to_string(me.block), 19, {960, 517}, {122, 204, 240});
     }
 
-    void renderPlayerPanel(const CoopState& state, int index, Vec2 center) {
-        const PlayerSlot& slot = state.players[index];
-        const bool acting = state.actor == index && state.phase == CoopState::Fight;
+    // 比较上一帧和新一帧的状态，算出立绘动作和伤害浮字。
+    // 联机没有本地结算函数可以插钩子，所以用"状态差"来驱动表现层：
+    // 哪一方的生命下降就播受击，谁出手就让谁做攻击动作。
+    void preparePresentation() {
+        feedback_.clear();
+        motionP0_ = motionP1_ = motionEnemy_ = battle::Motion::Idle;
 
-        panel({center.x - 130, center.y - 120}, {260, 250},
-              acting ? kPanelActive : kPanel);
-
-        text(std::string(index == 0 ? "房主" : "客人"), 17,
-             {center.x, center.y + 105}, kHintColor);
-        text(towerRoleName(slot.role), 25, {center.x, center.y + 72});
-
-        bar({center.x - 110, center.y + 38}, 220,
-            slot.hp, slot.maxHp, {90, 185, 140, 255});
-        text("生命 " + std::to_string(slot.hp) + " / " + std::to_string(slot.maxHp),
-             18, {center.x, center.y + 18});
-
-        text("格挡 " + std::to_string(slot.block), 17,
-             {center.x - 60, center.y - 12}, {122, 204, 240});
-        text("能量 " + std::to_string(slot.energy), 17,
-             {center.x + 55, center.y - 12}, kEnergyColor);
-
-        if (slot.poison > 0) {
-            text("中毒 " + std::to_string(slot.poison), 17,
-                 {center.x, center.y - 40}, kPoisonColor);
+        const CoopState& current = session_.view();
+        if (!hasLastView_) {
+            lastView_ = current;
+            hasLastView_ = true;
+            return;
         }
 
-        // 遗物用小字列出名字，方括号表示。
-        const auto relics = slot.relics.getRelicInfos();
-        std::string relicLine;
-        for (const auto& info : relics) {
-            if (!relicLine.empty()) relicLine += " ";
-            relicLine += "[" + info.name + "]";
-        }
-        if (!relicLine.empty()) {
-            text(relicLine, 14, {center.x, center.y - 72}, {190, 190, 150});
-        }
-
-        // 剩余牌堆信息。
-        text("抽 " + std::to_string(slot.drawPile.size()) +
-                 "  弃 " + std::to_string(slot.discard.size()),
-             15, {center.x, center.y - 100}, {130, 146, 170});
-    }
-
-    void renderEnemyPanel(const CoopState& state, Vec2 center) {
-        panel({center.x - 145, center.y - 120}, {290, 250}, {58, 30, 38, 255});
-
-        text("敌人", 17, {center.x, center.y + 105}, kHintColor);
-        text(state.enemyName(), 25, {center.x, center.y + 72});
-
-        bar({center.x - 120, center.y + 38}, 240,
-            state.enemy, state.campaign.enemyHp(), {210, 95, 95, 255});
-        text("生命 " + std::to_string(state.enemy) + " / " +
-                 std::to_string(state.campaign.enemyHp()),
-             18, {center.x, center.y + 18});
-
-        text("格挡 " + std::to_string(state.enemyBlock), 17,
-             {center.x - 62, center.y - 12}, {122, 204, 240});
-        text("力量 " + std::to_string(state.enemyStrength), 17,
-             {center.x + 58, center.y - 12}, {240, 200, 150});
-
-        if (state.enemyPoison > 0) {
-            text("中毒 " + std::to_string(state.enemyPoison), 17,
-                 {center.x, center.y - 40}, kPoisonColor);
-        }
-
-        // 意图：玩家操作前就能看到敌人下一步做什么。
-        std::string intentText;
-        if (state.intent.hits > 0) {
-            intentText = "攻击 " + std::to_string(state.intent.damage);
-            if (state.intent.hits > 1) {
-                intentText += " × " + std::to_string(state.intent.hits);
+        // 只在两次都处于战斗时比较；跨越阶段（进入选牌、结算）不产生浮字。
+        if (current.phase == CoopState::Fight &&
+            lastView_.phase == CoopState::Fight) {
+            if (current.enemy < lastView_.enemy) {
+                feedback_.push_back({
+                    "-" + std::to_string(lastView_.enemy - current.enemy),
+                    {550, 555}, {255, 150, 130}});
+                motionEnemy_ = battle::Motion::Hurt;
+                if (lastView_.actor == 0) motionP0_ = battle::Motion::Strike;
+                else motionP1_ = battle::Motion::Strike;
             }
-        } else {
-            intentText = state.intent.guard > 0
-                ? "格挡 +" + std::to_string(state.intent.guard)
-                : "";
-            if (state.intent.strengthGain > 0) {
-                if (!intentText.empty()) intentText += " / ";
-                intentText += "力量 +" + std::to_string(state.intent.strengthGain);
+
+            if (current.enemyPoison > lastView_.enemyPoison) {
+                feedback_.push_back({
+                    "中毒 +" + std::to_string(
+                        current.enemyPoison - lastView_.enemyPoison),
+                    {550, 515}, kPoisonColor});
+                motionEnemy_ = battle::Motion::Venom;
+            }
+
+            for (int i = 0; i < kPlayers; ++i) {
+                const float x = i == 0 ? 200.0f : 900.0f;
+                if (current.players[i].hp < lastView_.players[i].hp) {
+                    feedback_.push_back({
+                        "-" + std::to_string(
+                            lastView_.players[i].hp - current.players[i].hp),
+                        {x, 555}, {255, 140, 120}});
+                    if (i == 0) motionP0_ = battle::Motion::Hurt;
+                    else motionP1_ = battle::Motion::Hurt;
+                }
+
+                const int gain =
+                    current.players[i].block - lastView_.players[i].block;
+                if (gain > 0) {
+                    feedback_.push_back({
+                        "格挡 +" + std::to_string(gain),
+                        {x, 515}, {120, 210, 255}});
+                    if (i == 0) motionP0_ = battle::Motion::Guard;
+                    else motionP1_ = battle::Motion::Guard;
+                }
             }
         }
 
-        text("意图：" + intentText, 19, {center.x, center.y - 72}, {255, 190, 150});
-        text("目标：" + std::string(towerRoleName(
-                 state.players[state.intentTarget].role)),
-             17, {center.x, center.y - 100}, {230, 170, 150});
+        lastView_ = current;
+    }
+
+    // 把准备好的浮字播放出来：上飘同时淡出。
+    void playFeedback() {
+        for (const auto& effect : feedback_) {
+            auto label = text(effect.label, 26, effect.position, effect.color);
+            label->setLocalZOrder(9);
+            label->runAction(Sequence::create(
+                Spawn::create(MoveBy::create(.65f, {0, 45}),
+                              FadeOut::create(.65f), nullptr),
+                RemoveSelf::create(), nullptr));
+        }
+        feedback_.clear();
     }
 
     // ==================== 营火 ====================
@@ -684,7 +958,7 @@ private:
         const bool mine = actor == session_.myPlayerIndex();
         const PlayerSlot& slot = state.players[actor];
 
-        text("战后选牌", 38, {550, 630}, kTitleColor);
+        text("战斗胜利 · 战后选牌", 38, {550, 630}, kTitleColor);
         text(
             std::string("正在由 ") + towerRoleName(slot.role) +
             (mine ? "（你）" : "（对方）") + " 选择",
@@ -732,6 +1006,11 @@ private:
     void renderResult(const CoopState& state) {
         const bool win = state.campaign.complete;
 
+        // 和单机结算是同一套远景：天空、群山和尖塔。
+        trail::sky(this, false);
+        auto ink = trail::brush(this);
+        trail::spireTower(ink, 550.0f, 90.0f, 330.0f, 165.0f);
+
         text(win ? "登顶成功！" : "挑战失败", 46, {550, 520},
              win ? kTitleColor : kWarnColor);
         text(
@@ -772,6 +1051,33 @@ private:
     float refreshIn_ = 3.0f;
     std::string addressText_;
     bool typing_ = false;
+
+    // 立绘动作：由状态差推算，每次重绘时用一次。
+    battle::Motion motionP0_ = battle::Motion::Idle;
+    battle::Motion motionP1_ = battle::Motion::Idle;
+    battle::Motion motionEnemy_ = battle::Motion::Idle;
+
+    // 一帧内要播放的浮字（伤害、格挡、中毒）。
+    struct FloatText {
+        std::string label;
+        cocos2d::Vec2 position;
+        cocos2d::Color3B color;
+    };
+    std::vector<FloatText> feedback_;
+
+    // 上一份用于比较的状态，用来算出立绘动作和浮字。
+    CoopState lastView_;
+    bool hasLastView_ = false;
+
+    // 拖拽出牌期间的临时状态。
+    bool pending_ = false;
+    bool movedCard_ = false;
+    cocos2d::Vec2 dragStart_;
+
+    // 战斗界面底部的操作提示标签。
+    // 拖拽时直接改它的文字，不触发整层重绘，
+    // 否则正在拖动的卡牌会被销毁。
+    cocos2d::Label* hint_ = nullptr;
 };
 
 }  // namespace
