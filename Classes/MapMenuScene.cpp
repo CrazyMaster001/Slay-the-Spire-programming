@@ -1,4 +1,5 @@
 #include "MapMenuScene.h"
+#include "HelloWorldScene.h"
 #include "Campaign.h"
 #include "RunState.h"
 #include "RunArchive.h"
@@ -920,7 +921,14 @@ private:
                     showingHistory = true; historyIndex = -1; historyPage = 0;
                     redrawSummary();
                 });
-            if (archiveFailed) text(u8"记录文件读取或保存失败，原记录未覆盖", 17, {550, 95}, {255,150,130});
+            button(u8"返回主菜单", {550, 65}, [this] {
+                if (pending) return;
+                if (auto menu = HelloWorld::createScene()) {
+                    pending = true;
+                    Director::getInstance()->replaceScene(menu);
+                }
+            });
+            if (archiveFailed) text(u8"记录文件读取或保存失败，原记录未覆盖", 17, {550, 107}, {255,150,130});
             return;
         }
 
@@ -936,7 +944,7 @@ private:
         );
 
         button(
-            u8"返回首页",
+            u8"返回关卡",
             {970, 685},
             [this] {
                 if (pending) {
