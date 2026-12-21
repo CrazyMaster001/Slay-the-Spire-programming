@@ -1,12 +1,11 @@
 #include "HelloWorldScene.h"
 #include "CoopScene.h"
 #include "MapMenuScene.h"
+#include "MusicSettings.h"
 #include "UIFont.h"
 #include "ui/UIWidget.h"
 #include <algorithm>
 #include <array>
-
-void showMusicSettings();
 
 USING_NS_CC;
 

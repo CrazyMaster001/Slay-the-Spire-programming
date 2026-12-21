@@ -26,7 +26,8 @@
 #include "HelloWorldScene.h"
 //尝试：加入新的目录场景
 #include "MapMenuScene.h"
-// #define USE_AUDIO_ENGINE 1
+#include "MusicSettings.h"
+#define USE_AUDIO_ENGINE 1
 // #define USE_SIMPLE_AUDIO_ENGINE 1
 
 #if USE_AUDIO_ENGINE && USE_SIMPLE_AUDIO_ENGINE
@@ -55,6 +56,7 @@ AppDelegate::AppDelegate()
 AppDelegate::~AppDelegate() 
 {
 #if USE_AUDIO_ENGINE
+    AudioEngine::stopAll();
     AudioEngine::end();
 #elif USE_SIMPLE_AUDIO_ENGINE
     SimpleAudioEngine::end();
@@ -124,6 +126,7 @@ bool AppDelegate::applicationDidFinishLaunching() {
     //控制场景的出现P
     // run
     director->runWithScene(scene);
+    startBackgroundMusic();
 
     return true;
 }

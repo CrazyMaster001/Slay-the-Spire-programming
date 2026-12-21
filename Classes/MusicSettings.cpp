@@ -7,13 +7,13 @@
  *    1. 面板是叠加在当前场景上的模态 Layer，不切换场景，
  *       因此从主界面、地图、战斗任意界面打开都不会丢失当前进度。
  *    2. 音量写入 UserDefault，下次启动自动恢复。
- *    3. 音频资源尚未到位，统一按 "music" 命名；代码会自动尝试常见
- *       扩展名，找不到文件时只给出提示，不会崩溃。
+ *    3. 背景音乐随游戏启动，切换场景时持续播放。
  *    4. 滑条完全用 DrawNode 绘制，不依赖任何图片资源。
  ****************************************************************************/
 
 #include "cocos2d.h"
-#include "SimpleAudioEngine.h"
+#include "MusicSettings.h"
+#include "audio/include/AudioEngine.h"
 #include "UIFont.h"
 
 #include <algorithm>
@@ -33,7 +33,7 @@ namespace {
 // UserDefault 键名。一旦发布就不要再改，否则玩家保存的音量会丢失。
 const char* const kVolumeKey = "cardtower.music.volume";
 
-const float kDefaultVolume = 0.7f;   // 首次进入的默认音量
+const float kDefaultVolume = 0.5f;   // 首次进入的默认音量
 const float kVolumeStep    = 0.1f;   // 每次微调的步长
 const float kMinVolume     = 0.0f;
 const float kMaxVolume     = 1.0f;
@@ -43,9 +43,9 @@ const float kSliderTrackWidth  = 280.0f;
 const float kSliderTrackHeight = 8.0f;
 const float kSliderKnobRadius  = kSliderTrackHeight * 1.6f;
 
-// 音乐文件名（不含扩展名）。资源到位前统一叫 music，放在 Resources/ 下；
-// 正式文件名确定后只改这一处。
+using cocos2d::experimental::AudioEngine;
 const char* const kMusicBaseName = "music";
+int musicId = AudioEngine::INVALID_AUDIO_ID;
 
 float clampVolume(float value) {
     return std::max(kMinVolume, std::min(kMaxVolume, value));
@@ -79,42 +79,18 @@ void saveVolume(float value) {
     UserDefault::getInstance()->flush();
 }
 
-// SimpleAudioEngine 位于 CocosDenshion 命名空间，必须显式限定；
-// USING_NS_CC 只引入 cocos2d，不会把它带进全局作用域。
-void applyMusicVolume(float value) {
-    CocosDenshion::SimpleAudioEngine::getInstance()
-        ->setBackgroundMusicVolume(clampVolume(value));
-}
-
-bool isMusicPlaying() {
-    return CocosDenshion::SimpleAudioEngine::getInstance()
-        ->isBackgroundMusicPlaying();
+// 异步加载期间也保留同一个播放实例，避免重复启动。
+bool hasMusic() {
+    return AudioEngine::getState(musicId) != AudioEngine::AudioState::ERROR;
 }
 
 }  // namespace
 
-// ==================== 对外接口 ====================
-
-// 启动背景音乐：先应用已保存的音量，再循环播放 music。
-// 资源缺失时静默返回，方便音频文件还没到位时继续开发。
 void startBackgroundMusic() {
-    auto audio = CocosDenshion::SimpleAudioEngine::getInstance();
-
-    // 先设音量，避免第一帧以引擎默认音量播放后突然跳变。
-    // mac 端 CDAudioManager 会把音量暂存在 CDLongAudioSource，
-    // 之后 load: 时再套用到实际播放器，所以顺序无关也能生效。
-    applyMusicVolume(loadSavedVolume());
-
-    if (audio->isBackgroundMusicPlaying()) {
-        return;
+    const auto path = resolveMusicPath();
+    if (!path.empty() && !hasMusic()) {
+        musicId = AudioEngine::play2d(path, true, loadSavedVolume());
     }
-
-    const std::string path = resolveMusicPath();
-    if (path.empty()) {
-        return;
-    }
-
-    audio->playBackgroundMusic(path.c_str(), true);
 }
 
 // ============================================================================
@@ -308,11 +284,9 @@ public:
         buildPanel();
         buildWidgets();
 
-        applyMusicVolume(volume_);
         refreshVolumeText();
         refreshMuteButton();
         refreshPreviewButton();
-        refreshStatus();
         installKeyboardListener();
 
         return true;
@@ -382,7 +356,7 @@ private:
     void buildWidgets() {
         label(u8"音乐设置", 26, Vec2(0, 88), Color3B(235, 204, 143));
 
-        volumeLabel_ = label("", 18, Vec2(0, 46), Color3B(230, 235, 245));
+        volumeLabel_ = label("", 18, Vec2(0, 37), Color3B(230, 235, 245));
 
         // 滑条锚点居中，位置直接给控件中心 (0, 0)；
         // 轨道在内容盒内左右对称，所以轨道中心正好落在 x = 0。
@@ -400,12 +374,22 @@ private:
         button(u8"+ 10%", Vec2( 118, -32), [this] { stepVolume( kVolumeStep); });
         muteButton_ = button(u8"静音", Vec2(0, -32), [this] { toggleMute(); });
 
-        previewButton_ = button(u8"停止音乐", Vec2(0, -68),
-                                [this] { togglePreview(); });
+        const auto path = resolveMusicPath();
+        if (!path.empty()) {
+            previewButton_ = button(u8"停止音乐", Vec2(0, -64),
+                                    [this] { togglePreview(); });
+        } else {
+            label(u8"未找到音乐文件 music.mp3", 14, Vec2(0, -64), Color3B(255, 160, 130));
+        }
 
-        statusLabel_ = label("", 12, Vec2(0, -88), Color3B(160, 172, 192));
+        if (path == "music.mp3") {
+            const Color3B credit(185, 198, 216);
+            label("The Path of the Goblin King   /   Kevin MacLeod", 13, Vec2(0, 65), credit);
+            label("incompetech.com    CC BY 4.0    creativecommons.org/licenses/by/4.0/",
+                  11, Vec2(0, -89), credit);
+        }
 
-        button(u8"关闭", Vec2(0, -108), [this] { close(); }, 18);
+        button(u8"关闭", Vec2(0, -107), [this] { close(); }, 18);
     }
 
     Label* label(const std::string& text,
@@ -460,7 +444,7 @@ private:
             slider_->setValue(volume_);
         }
 
-        applyMusicVolume(volume_);
+        AudioEngine::setVolume(musicId, volume_);
         saveVolume(volume_);
 
         if (volume_ > 0.0001f) {
@@ -485,23 +469,14 @@ private:
     }
 
     void togglePreview() {
-        auto audio = CocosDenshion::SimpleAudioEngine::getInstance();
-        const std::string path = resolveMusicPath();
-
-        if (path.empty()) {
-            refreshStatus();
-            return;
-        }
-
-        if (isMusicPlaying()) {
-            audio->stopBackgroundMusic();
+        if (hasMusic()) {
+            AudioEngine::stop(musicId);
+            musicId = AudioEngine::INVALID_AUDIO_ID;
         } else {
-            applyMusicVolume(volume_);
-            audio->playBackgroundMusic(path.c_str(), true);
+            startBackgroundMusic();
         }
 
         refreshPreviewButton();
-        refreshStatus();
     }
 
     // ---------- 界面刷新 ----------
@@ -527,26 +502,8 @@ private:
 
     void refreshPreviewButton() {
         if (previewButton_) {
-            previewButton_->setString(isMusicPlaying() ? u8"停止音乐" : u8"试听音乐");
+            previewButton_->setString(hasMusic() ? u8"停止音乐" : u8"播放音乐");
         }
-    }
-
-    void refreshStatus() {
-        if (!statusLabel_) {
-            return;
-        }
-
-        const std::string path = resolveMusicPath();
-
-        if (path.empty()) {
-            statusLabel_->setString(u8"未找到音乐文件，请把 music.mp3 放入 Resources");
-            statusLabel_->setColor(Color3B(255, 160, 130));
-            return;
-        }
-
-        statusLabel_->setString(
-            u8"音乐文件：" + path + (isMusicPlaying() ? u8"（播放中）" : u8"（未播放）"));
-        statusLabel_->setColor(Color3B(150, 200, 170));
     }
 
     // ---------- 关闭 ----------
@@ -575,7 +532,6 @@ private:
     LayerColor*    panel_         = nullptr;
     VolumeSlider*  slider_        = nullptr;
     Label*         volumeLabel_   = nullptr;
-    Label*         statusLabel_   = nullptr;
     MenuItemLabel* muteButton_    = nullptr;
     MenuItemLabel* previewButton_ = nullptr;
 };
