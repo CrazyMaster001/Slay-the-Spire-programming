@@ -175,6 +175,21 @@ xcopy "$(ProjectDir)..\Resources" "$(OutDir)\Resources\" /D /E /I /F /Y
     <ClInclude Include="..\Classes\Campaign.h" />
     <ClInclude Include="..\Classes\RunState.h" />
     <ClInclude Include="..\Classes\EnemyAI.h" />
+    <ClInclude Include="..\Classes\TowerRoles.h" />
+    <ClInclude Include="..\Classes\Character.h" />
+    <ClInclude Include="..\Classes\Relic.h" />
+    <ClInclude Include="..\Classes\UIFont.h" />
+    <ClInclude Include="..\Classes\MusicSettings.h" />
+    <ClInclude Include="..\Classes\RunArchive.h" />
+    <ClInclude Include="..\Classes\AdventureStage.h" />
+    <ClInclude Include="..\Classes\BattleStage.h" />
+    <ClInclude Include="..\Classes\SelectionStage.h" />
+    <ClInclude Include="..\Classes\SummitStage.h" />
+    <ClInclude Include="..\Classes\CoopNet.h" />
+    <ClInclude Include="..\Classes\CoopProtocol.h" />
+    <ClInclude Include="..\Classes\CoopState.h" />
+    <ClInclude Include="..\Classes\CoopSession.h" />
+    <ClInclude Include="..\Classes\CoopScene.h" />
     <ClInclude Include="main.h" />
   </ItemGroup>
   <ItemGroup>
