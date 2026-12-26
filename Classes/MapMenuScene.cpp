@@ -176,117 +176,200 @@ private:
         archiveResult();
     }
 
-    std::string archivePath(int slot) {
-        return FileUtils::getInstance()->getWritablePath() + "cardtower-history-" + std::to_string(slot) + ".dat";
+    std::string archivePath(int slot) const {
+        return FileUtils::getInstance()->getWritablePath() + "cardtower-history-" +
+               std::to_string(slot) + ".dat";
     }
 
+    // 两个历史文件轮流写入。读取时跳过坏文件，保留版本号最大的有效记录。
     void loadArchive() {
-        auto files = FileUtils::getInstance(); bool found=false, loaded=false;
-        for (int slot=0;slot<2;++slot) {
-            const auto path=archivePath(slot);
-            if (!files->isFileExist(path)) continue;
-            found=true;RunArchive candidate;
-            if (RunArchive::decode(files->getStringFromFile(path),candidate) &&
-                (!loaded || candidate.revision>archive.revision)) {
-                archive=candidate;loaded=true;
+        auto files = FileUtils::getInstance();
+        bool foundFile = false, loadedValidArchive = false;
+        for (int slot = 0; slot < 2; ++slot) {
+            const auto path = archivePath(slot);
+            if (!files->isFileExist(path)) {
+                continue;
+            }
+            foundFile = true;
+            RunArchive candidate;
+            if (RunArchive::decode(files->getStringFromFile(path), candidate) &&
+                (!loadedValidArchive || candidate.revision > archive.revision)) {
+                archive = candidate;
+                loadedValidArchive = true;
             }
         }
-        archiveFailed=found&&!loaded;
+        archiveFailed = foundFile && !loadedValidArchive;
     }
 
     void archiveResult() {
-        if (!runFinished(*this) || archive.contains(runId)) return;
-        auto candidate=archive;
-        if (!candidate.add(*this,static_cast<long long>(std::time(nullptr)))) return;
-        const auto path=archivePath(static_cast<int>(candidate.revision%2));
-        auto files=FileUtils::getInstance();RunArchive verified;
-        archiveFailed=!files->writeStringToFile(candidate.encode(),path) ||
-            !RunArchive::decode(files->getStringFromFile(path),verified) ||
-            verified.encode()!=candidate.encode();
-        if (!archiveFailed) archive=candidate;
+        if (!runFinished(*this) || archive.contains(runId)) {
+            return;
+        }
+        // 写盘并回读验证成功后再替换内存中的历史，失败时仍可查看上一版。
+        auto candidate = archive;
+        if (!candidate.add(*this, static_cast<long long>(std::time(nullptr)))) {
+            return;
+        }
+        const auto path = archivePath(static_cast<int>(candidate.revision % 2));
+        auto files = FileUtils::getInstance();
+        RunArchive verified;
+        archiveFailed = !files->writeStringToFile(candidate.encode(), path) ||
+                        !RunArchive::decode(files->getStringFromFile(path), verified) ||
+                        verified.encode() != candidate.encode();
+        if (!archiveFailed) {
+            archive = candidate;
+        }
     }
 
     void redrawSummary() {
-        pending=true;
-        scheduleOnce([this](float){pending=false;render();},0,"refresh");
+        pending = true;
+        scheduleOnce(
+            [this](float) {
+                pending = false;
+                render();
+            },
+            0, "refresh");
     }
 
     void renderHistory() {
-        text(u8"冒险记录",36,{550,620},{235,204,143});
-        text(u8"最近 10 局 · 点击查看结算、路线、牌组与遗物",21,{550,565});
-        if (archive.records.empty()) text(u8"还没有已结束的冒险，完成一局后会自动记录。",23,{550,360});
-        const int pages=std::max(1,(static_cast<int>(archive.records.size())+4)/5);
-        historyPage=std::max(0,std::min(historyPage,pages-1));
-        for (int i=historyPage*5;i<static_cast<int>(archive.records.size())&&i<historyPage*5+5;++i) {
-            const auto& record=archive.records[i];const auto& state=record.state;
-            const auto title=recordDate(record.endedAt)+"   "+towerRoleName(state.role)+
-                (state.campaign.complete ? u8" · 通关" : u8" · 失败")+
-                u8" · 第 "+std::to_string(std::min(5,state.campaign.floor+1))+u8" 层";
-            button(title,{550,480.0f-(i%5)*65},[this,i]{
-                if(pending)return;historyIndex=i;summaryTab=summaryPage=0;redrawSummary();
+        text(u8"冒险记录", 36, {550, 620}, {235, 204, 143});
+        text(u8"最近 10 局 · 点击查看结算、路线、牌组与遗物", 21, {550, 565});
+        if (archive.records.empty()) {
+            text(u8"还没有已结束的冒险，完成一局后会自动记录。", 23, {550, 360});
+        }
+        const int pages = std::max(1, (static_cast<int>(archive.records.size()) + 4) / 5);
+        historyPage = std::max(0, std::min(historyPage, pages - 1));
+        for (int i = historyPage * 5;
+             i < static_cast<int>(archive.records.size()) && i < historyPage * 5 + 5; ++i) {
+            const auto& record = archive.records[i];
+            const auto& state = record.state;
+            const auto title = recordDate(record.endedAt) + "   " + towerRoleName(state.role) +
+                               (state.campaign.complete ? u8" · 通关" : u8" · 失败") + u8" · 第 " +
+                               std::to_string(std::min(5, state.campaign.floor + 1)) + u8" 层";
+            button(title, {550, 480.0f - (i % 5) * 65}, [this, i] {
+                if (pending) {
+                    return;
+                }
+                historyIndex = i;
+                summaryTab = summaryPage = 0;
+                redrawSummary();
             });
         }
-        text(std::to_string(historyPage+1)+" / "+std::to_string(pages),20,{550,155});
-        if(historyPage>0)button(u8"上一页",{300,155},[this]{if(pending)return;--historyPage;redrawSummary();});
-        if(historyPage+1<pages)button(u8"下一页",{800,155},[this]{if(pending)return;++historyPage;redrawSummary();});
-        button(u8"返回首页",{550,85},[this]{if(pending)return;showingHistory=false;home=true;redrawSummary();});
+        text(std::to_string(historyPage + 1) + " / " + std::to_string(pages), 20, {550, 155});
+        if (historyPage > 0) {
+            button(u8"上一页", {300, 155}, [this] {
+                if (pending) {
+                    return;
+                }
+                --historyPage;
+                redrawSummary();
+            });
+        }
+        if (historyPage + 1 < pages) {
+            button(u8"下一页", {800, 155}, [this] {
+                if (pending) {
+                    return;
+                }
+                ++historyPage;
+                redrawSummary();
+            });
+        }
+        button(u8"返回首页", {550, 85}, [this] {
+            if (pending) {
+                return;
+            }
+            showingHistory = false;
+            home = true;
+            redrawSummary();
+        });
     }
 
     void renderSummary(const RunState& state, bool historical) {
-        const auto date=historical?recordDate(archive.records[historyIndex].endedAt):std::string();
-        summit::vista(this,state,date);
-        const std::string tabs[]={u8"概览",u8"最终牌组  "+std::to_string(state.deck.size()),
-                                  u8"持有遗物  "+std::to_string(state.relics.size())};
-        for(int tab=0;tab<3;++tab) {
-            summit::tab(this,tab,tabs[tab],summaryTab==tab,[this,tab] {
-                if(pending || summaryTab==tab)return;
-                summaryTab=tab;
-                summaryPage=0;
+        const auto date =
+            historical ? recordDate(archive.records[historyIndex].endedAt) : std::string();
+        summit::vista(this, state, date);
+        const std::string tabs[] = {u8"概览", u8"最终牌组  " + std::to_string(state.deck.size()),
+                                    u8"持有遗物  " + std::to_string(state.relics.size())};
+        for (int tab = 0; tab < 3; ++tab) {
+            summit::tab(this, tab, tabs[tab], summaryTab == tab, [this, tab] {
+                if (pending || summaryTab == tab) {
+                    return;
+                }
+                summaryTab = tab;
+                summaryPage = 0;
                 redrawSummary();
             });
         }
-        if(summaryTab==0) {
-            summit::routeLine(this,state.campaign);
-        } else if(summaryTab==1) {
-            std::map<int,int> counts;
-            for(int card:state.deck)++counts[card];
-            std::vector<std::pair<int,int>> entries(counts.begin(),counts.end());
-            const int total=static_cast<int>(entries.size());
-            const int pages=std::max(1,(total+4)/5);
-            summaryPage=std::max(0,std::min(summaryPage,pages-1));
-            const int start=summaryPage*5;
-            const int shown=std::min(5,total-start);
-            for(int index=0;index<shown;++index) {
-                const auto& entry=entries[start+index];
-                summit::deckCard(this,state.loadout().cards[entry.first],entry.second,
-                                 550.f+(index-(shown-1)*.5f)*192);
+        if (summaryTab == 0) {
+            summit::routeLine(this, state.campaign);
+        } else if (summaryTab == 1) {
+            std::map<int, int> counts;
+            for (int card : state.deck) {
+                ++counts[card];
             }
-            text(std::to_string(summaryPage+1)+" / "+std::to_string(pages),19,{550,122});
-            if(summaryPage>0)button(u8"上一页",{300,122},[this]{if(pending)return;--summaryPage;redrawSummary();});
-            if(summaryPage+1<pages)button(u8"下一页",{800,122},[this]{if(pending)return;++summaryPage;redrawSummary();});
+            const std::vector<std::pair<int, int>> entries(counts.begin(), counts.end());
+            const int total = static_cast<int>(entries.size());
+            const int pages = std::max(1, (total + 4) / 5);
+            summaryPage = std::max(0, std::min(summaryPage, pages - 1));
+            const int start = summaryPage * 5;
+            const int shown = std::min(5, total - start);
+            for (int index = 0; index < shown; ++index) {
+                const auto& entry = entries[start + index];
+                summit::deckCard(this, state.loadout().cards[entry.first], entry.second,
+                                 550.f + (index - (shown - 1) * .5f) * 192);
+            }
+            text(std::to_string(summaryPage + 1) + " / " + std::to_string(pages), 19, {550, 122});
+            if (summaryPage > 0) {
+                button(u8"上一页", {300, 122}, [this] {
+                    if (pending) {
+                        return;
+                    }
+                    --summaryPage;
+                    redrawSummary();
+                });
+            }
+            if (summaryPage + 1 < pages) {
+                button(u8"下一页", {800, 122}, [this] {
+                    if (pending) {
+                        return;
+                    }
+                    ++summaryPage;
+                    redrawSummary();
+                });
+            }
         } else {
-            const auto infos=state.relics.getRelicInfos();
-            if(infos.empty())text(u8"本局没有获得遗物",24,{550,226});
-            for(int index=0;index<static_cast<int>(infos.size());++index)
-                summit::relicDisplay(this,infos[index],index,static_cast<int>(infos.size()));
+            const auto infos = state.relics.getRelicInfos();
+            if (infos.empty()) {
+                text(u8"本局没有获得遗物", 24, {550, 226});
+            }
+            for (int index = 0; index < static_cast<int>(infos.size()); ++index) {
+                summit::relicDisplay(this, infos[index], index, static_cast<int>(infos.size()));
+            }
         }
-        if(historical) {
-            summit::action(this,{550,56},u8"返回记录列表","back-list",false,[this] {
-                if(pending)return;
-                historyIndex=-1;
+        if (historical) {
+            summit::action(this, {550, 56}, u8"返回记录列表", "back-list", false, [this] {
+                if (pending) {
+                    return;
+                }
+                historyIndex = -1;
                 redrawSummary();
             });
         } else {
-            summit::action(this,{384,56},u8"开始新的挑战","new-challenge",true,[this]{showRoleSelection();});
-            summit::action(this,{716,56},u8"查看冒险记录","history",false,[this] {
-                if(pending)return;
+            summit::action(this, {384, 56}, u8"开始新的挑战", "new-challenge", true,
+                           [this] { showRoleSelection(); });
+            summit::action(this, {716, 56}, u8"查看冒险记录", "history", false, [this] {
+                if (pending) {
+                    return;
+                }
                 archiveResult();
-                showingHistory=true;
-                historyIndex=-1;
-                historyPage=0;
+                showingHistory = true;
+                historyIndex = -1;
+                historyPage = 0;
                 redrawSummary();
             });
-            if(archiveFailed)text(u8"本局记录保存失败，请稍后重试。",17,{550,14},{255,150,130});
+            if (archiveFailed) {
+                text(u8"本局记录保存失败，请稍后重试。", 17, {550, 14}, {255, 150, 130});
+            }
         }
     }
 
@@ -386,18 +469,43 @@ private:
     }
 
     void renderCombatLog() {
-        text(u8"战斗日志 · 按结算顺序", 30, {550, 620}, {235,204,143});
-        const int pages = std::max(1, (static_cast<int>(log.size())+7)/8);
-        logPage = std::max(0, std::min(logPage, pages-1));
-        for (int i=logPage*8; i<static_cast<int>(log.size()) && i<logPage*8+8; ++i) {
-            auto label=text(std::to_string(i+1)+". "+log[i],18,{550,550.0f-(i%8)*49});
-            label->setDimensions(960,46);
-            label->setAlignment(TextHAlignment::LEFT,TextVAlignment::CENTER);
+        text(u8"战斗日志 · 按结算顺序", 30, {550, 620}, {235, 204, 143});
+        const int pages = std::max(1, (static_cast<int>(log.size()) + 7) / 8);
+        logPage = std::max(0, std::min(logPage, pages - 1));
+        for (int i = logPage * 8; i < static_cast<int>(log.size()) && i < logPage * 8 + 8; ++i) {
+            auto label =
+                text(std::to_string(i + 1) + ". " + log[i], 18, {550, 550.0f - (i % 8) * 49});
+            label->setDimensions(960, 46);
+            label->setAlignment(TextHAlignment::LEFT, TextVAlignment::CENTER);
         }
-        text(std::to_string(logPage+1)+" / "+std::to_string(pages)+u8" · 保留最近 60 条事件",18,{550,115});
-        if(logPage>0)button(u8"上一页",{260,115},[this]{if(pending)return;--logPage;redrawSummary();});
-        if(logPage+1<pages)button(u8"下一页",{840,115},[this]{if(pending)return;++logPage;redrawSummary();});
-        button(u8"返回",{550,55},[this]{if(pending)return;showingLog=false;redrawSummary();});
+        text(
+            std::to_string(logPage + 1) + " / " + std::to_string(pages) + u8" · 保留最近 60 条事件",
+            18, {550, 115});
+        if (logPage > 0) {
+            button(u8"上一页", {260, 115}, [this] {
+                if (pending) {
+                    return;
+                }
+                --logPage;
+                redrawSummary();
+            });
+        }
+        if (logPage + 1 < pages) {
+            button(u8"下一页", {840, 115}, [this] {
+                if (pending) {
+                    return;
+                }
+                ++logPage;
+                redrawSummary();
+            });
+        }
+        button(u8"返回", {550, 55}, [this] {
+            if (pending) {
+                return;
+            }
+            showingLog = false;
+            redrawSummary();
+        });
     }
 
     std::string intentText() const {
@@ -451,40 +559,53 @@ private:
     }
 
     void renderMap() {
-        trail::valley(this,campaign,loadout().maxHp,deck.size());
-        for(int row=0;row<Campaign::floors;++row) {
-            for(int column=0;column<3;++column) {
-                if(row==Campaign::floors-1 && column!=1) continue;
-                trail::marker(this,campaign,row,column,nodeName(campaign.node(row,column)));
-                if(campaign.available(row,column)) {
-                    trail::hotspot(this,trail::landmark(row,column)+Vec2(0,-8),{118,106},
-                        "route-"+std::to_string(column),[this,column]{enterNode(column);});
+        trail::valley(this, campaign, loadout().maxHp, deck.size());
+        for (int row = 0; row < Campaign::floors; ++row) {
+            for (int column = 0; column < 3; ++column) {
+                if (row == Campaign::floors - 1 && column != Campaign::kBossLane) {
+                    continue;
+                }
+                trail::marker(this, campaign, row, column, nodeName(campaign.node(row, column)));
+                if (campaign.available(row, column)) {
+                    trail::hotspot(this, trail::landmark(row, column) + Vec2(0, -8), {118, 106},
+                                   "route-" + std::to_string(column),
+                                   [this, column] { enterNode(column); });
                 }
             }
         }
     }
 
     void renderCamp() {
-        const int maximum=loadout().maxHp;
-        Campaign preview=campaign;
+        const int maximum = loadout().maxHp;
+        // 预览只在副本上休息。点击后才推进真实楼层，满血时也能离开营火。
+        Campaign preview = campaign;
         preview.rest(maximum);
-        const int heal=preview.hp-campaign.hp;
-        trail::campsite(this,role,campaign.hp,maximum,heal);
-        trail::hotspot(this,{550,79},{312,64},"rest",[this,maximum,heal] {
-            if(pending || view!=Camp || !campaign.rest(maximum)) return;
-            pending=true;
-            hp=campaign.hp;
-            view=Map;
+        const int heal = preview.hp - campaign.hp;
+        trail::campsite(this, role, campaign.hp, maximum, heal);
+        trail::hotspot(this, {550, 79}, {312, 64}, "rest", [this, maximum, heal] {
+            if (pending || view != Camp || !campaign.rest(maximum)) {
+                return;
+            }
+            pending = true;
+            hp = campaign.hp;
+            view = Map;
             persist();
             static_cast<Label*>(getChildByName("restCaption"))->setString(u8"整装出发");
-            static_cast<Label*>(getChildByName("health"))->setString(
-                u8"生命  "+std::to_string(hp)+" / "+std::to_string(maximum));
-            if(auto recovery=getChildByName("recovery"))
-                recovery->runAction(ScaleTo::create(.55f,1,1));
-            auto gain=trail::caption(this,heal>0?u8"生命 +"+std::to_string(heal):u8"精力充沛",
-                                     30,{320,435},0x8fffd2);
-            gain->runAction(MoveBy::create(.85f,{0,48}));
-            scheduleOnce([this](float){render();pending=false;},1.05f,"leaveCamp");
+            static_cast<Label*>(getChildByName("health"))
+                ->setString(u8"生命  " + std::to_string(hp) + " / " + std::to_string(maximum));
+            if (auto recovery = getChildByName("recovery")) {
+                recovery->runAction(ScaleTo::create(.55f, 1, 1));
+            }
+            auto gain =
+                trail::caption(this, heal > 0 ? u8"生命 +" + std::to_string(heal) : u8"精力充沛",
+                               30, {320, 435}, 0x8fffd2);
+            gain->runAction(MoveBy::create(.85f, {0, 48}));
+            scheduleOnce(
+                [this](float) {
+                    render();
+                    pending = false;
+                },
+                1.05f, "leaveCamp");
         });
     }
 
@@ -499,83 +620,104 @@ private:
         RunState copy = static_cast<const RunState&>(*this);
         spire::AttackResult result{};
         std::string reason;
-        if (!copy.playHandCard(index,result,reason)) return reason;
+        if (!copy.playHandCard(index, result, reason)) {
+            return reason;
+        }
         std::string preview;
-        if (copy.enemy!=enemy) preview+=u8"敌方生命 -"+std::to_string(enemy-copy.enemy);
-        if (copy.enemyBlock<enemyBlock) preview+=u8"  破盾 "+std::to_string(enemyBlock-copy.enemyBlock);
+        if (copy.enemy != enemy) preview += u8"敌方生命 -" + std::to_string(enemy - copy.enemy);
+        if (copy.enemyBlock < enemyBlock) preview += u8"  破盾 " + std::to_string(enemyBlock - copy.enemyBlock);
         if (result.blockSpent)
             preview += u8"  过载 +" + std::to_string(result.bonusDamage);
         if (copy.block != block || result.blockSpent)
             preview += u8"  我方格挡 " + std::to_string(block) + u8" → " + std::to_string(copy.block);
-        if (copy.enemyPoison!=enemyPoison) preview+=u8"  毒层 "+std::to_string(enemyPoison)+u8" → "+std::to_string(copy.enemyPoison);
+        if (copy.enemyPoison != enemyPoison) preview += u8"  毒层 " + std::to_string(enemyPoison) + u8" → " +std::to_string(copy.enemyPoison);
         return preview;
     }
 
     void attachCard(int index, const spire::CardDefinition& card, Vec2 origin) {
-        auto face=battle::cardFace(card,card.energyCost<=energy);
-        face->setName("hand-"+std::to_string(index));
+        auto face = battle::cardFace(card, card.energyCost <= energy);
+        face->setName("hand-" + std::to_string(index));
         face->setPosition(origin);
-        addChild(face,4);
-        const bool offensive=card.damage>0 || card.poison>0;
-        const Rect target(offensive?715.f:80.f,348,300,270);
-        auto glow=DrawNode::create();
+        addChild(face, 4);
+        const bool offensive = card.damage > 0 || card.poison > 0;
+        const Rect target(offensive ? 715.f : 80.f, 348, 300, 270);
+        auto glow = DrawNode::create();
         glow->setVisible(false);
-        addChild(glow,5);
-        auto hint=static_cast<Label*>(getChildByName("battleHint"));
-        auto listen=EventListenerTouchOneByOne::create();
-        listen->setSwallowTouches(true);
-        listen->onTouchBegan=[=](Touch* touch, Event*) {
-            if(pending || !face->getBoundingBox().containsPoint(convertToNodeSpace(touch->getLocation()))) return false;
+        addChild(glow, 5);
+        auto hint = static_cast<Label*>(getChildByName("battleHint"));
+        auto listener = EventListenerTouchOneByOne::create();
+        listener->setSwallowTouches(true);
+        listener->onTouchBegan = [=](Touch* touch, Event*) {
+            if (pending ||
+                !face->getBoundingBox().containsPoint(convertToNodeSpace(touch->getLocation()))) {
+                return false;
+            }
             std::string reason;
-            if(!canPlayCard(index,reason)) {
+            if (!canPlayCard(index, reason)) {
                 hint->setString(reason);
                 return false;
             }
-            pending=true;
-            movedCard=false;
-            dragStart=convertToNodeSpace(touch->getLocation());
+            pending = true;
+            movedCard = false;
+            dragStart = convertToNodeSpace(touch->getLocation());
             face->stopAllActions();
             face->setPosition(origin);
             face->setLocalZOrder(7);
             face->setScale(1.08f);
             glow->setVisible(true);
             glow->clear();
-            glow->drawRect(target.origin,target.origin+Vec2(300,270),battle::tint(0xffcc7c));
-            hint->setString((offensive?u8"拖到敌人  ·  ":u8"拖到自己  ·  ")+cardPreview(index));
+            glow->drawRect(target.origin, target.origin + Vec2(300, 270), battle::tint(0xffcc7c));
+            hint->setString((offensive ? u8"拖到敌人  ·  " : u8"拖到自己  ·  ") +
+                            cardPreview(index));
             return true;
         };
-        listen->onTouchMoved=[=](Touch* touch,Event*) {
-            const Vec2 point=convertToNodeSpace(touch->getLocation());
-            if(point.distance(dragStart)>10) movedCard=true;
-            if(!movedCard) return;
-            face->setPosition(point+Vec2(0,-44));
+        listener->onTouchMoved = [=](Touch* touch, Event*) {
+            const Vec2 point = convertToNodeSpace(touch->getLocation());
+            if (point.distance(dragStart) > 10) {
+                movedCard = true;
+            }
+            if (!movedCard) {
+                return;
+            }
+            face->setPosition(point + Vec2(0, -44));
             face->setScale(.76f);
-            const bool matched=target.containsPoint(point);
+            const bool matched = target.containsPoint(point);
             glow->clear();
-            if(matched) glow->drawSolidRect(target.origin,target.origin+Vec2(300,270),battle::tint(0x6aface,.14f));
-            glow->drawRect(target.origin,target.origin+Vec2(300,270),battle::tint(matched?0x7bffcb:0xffcc7c));
+            if (matched) {
+                glow->drawSolidRect(target.origin, target.origin + Vec2(300, 270),
+                                    battle::tint(0x6aface, .14f));
+            }
+            glow->drawRect(target.origin, target.origin + Vec2(300, 270),
+                           battle::tint(matched ? 0x7bffcb : 0xffcc7c));
         };
-        auto finish=[=](Touch* touch,bool cancel) {
-            const Vec2 point=convertToNodeSpace(touch->getLocation());
-            const bool tap=!movedCard && point.distance(dragStart)<=10;
+        // 轻触可直接出牌。拖动后必须命中目标，系统取消触摸时一律收回。
+        const auto finishDrag = [=](Touch* touch, bool cancel) {
+            const Vec2 point = convertToNodeSpace(touch->getLocation());
+            const bool tap = !movedCard && point.distance(dragStart) <= 10;
             glow->setVisible(false);
             face->setLocalZOrder(4);
-            pending=false;
-            if(!cancel && (tap || target.containsPoint(point))) {
+            pending = false;
+            if (!cancel && (tap || target.containsPoint(point))) {
                 play(index);
                 return;
             }
-            hint->setString(cancel || point.y<300?u8"已取消出牌":u8"目标不对，卡牌已收回");
-            face->runAction(Spawn::create(EaseSineOut::create(MoveTo::create(.15f,origin)),
-                                          ScaleTo::create(.15f,1),nullptr));
+            hint->setString(cancel || point.y < 300 ? u8"已取消出牌" : u8"目标不对，卡牌已收回");
+            face->runAction(Spawn::create(EaseSineOut::create(MoveTo::create(.15f, origin)),
+                                          ScaleTo::create(.15f, 1), nullptr));
         };
-        listen->onTouchEnded=[finish](Touch* touch,Event*) {finish(touch,false);};
-        listen->onTouchCancelled=[finish](Touch* touch,Event*) {finish(touch,true);};
-        getEventDispatcher()->addEventListenerWithSceneGraphPriority(listen,face);
+        listener->onTouchEnded = [finishDrag](Touch* touch, Event*) {
+            finishDrag(touch, false);
+        };
+        listener->onTouchCancelled = [finishDrag](Touch* touch, Event*) {
+            finishDrag(touch, true);
+        };
+        getEventDispatcher()->addEventListenerWithSceneGraphPriority(listener, face);
     }
 
     void play(int index) {
-        if (pending) return;
+        if (pending) {
+            return;
+        }
         spire::AttackResult result;
         std::string reason;
         // Copy the definition before the validated operation removes the hand entry.
@@ -586,10 +728,16 @@ private:
         }
         const auto card = loadout().cards[hand[index]];
         const int oldBlock = block;
-        if (!playHandCard(index, result, reason)) return;
+        if (!playHandCard(index, result, reason)) {
+            return;
+        }
 
-        heroMotion=card.poison ? battle::Motion::Venom : card.damage ? battle::Motion::Strike : battle::Motion::Guard;
-        if(card.damage || card.poison) enemyMotion=battle::Motion::Hurt;
+        heroMotion = card.poison   ? battle::Motion::Venom
+                     : card.damage ? battle::Motion::Strike
+                                   : battle::Motion::Guard;
+        if (card.damage || card.poison) {
+            enemyMotion = battle::Motion::Hurt;
+        }
 
         message = u8"使用" + card.name;
 
@@ -705,8 +853,10 @@ private:
         const auto action = intent;
         const auto description = intentText();
         const int damage = resolveEnemy();
-        enemyMotion=action.hits ? battle::Motion::Strike : battle::Motion::Guard;
-        if(action.hits) heroMotion=damage ? battle::Motion::Hurt : battle::Motion::Guard;
+        enemyMotion = action.hits ? battle::Motion::Strike : battle::Motion::Guard;
+        if (action.hits) {
+            heroMotion = damage ? battle::Motion::Hurt : battle::Motion::Guard;
+        }
 
         discard.insert(
             discard.end(),
@@ -826,21 +976,25 @@ private:
         );
 
         if (showingHistory) {
-            if (historyIndex >= 0 && historyIndex < static_cast<int>(archive.records.size()))
+            if (historyIndex >= 0 && historyIndex < static_cast<int>(archive.records.size())) {
                 renderSummary(archive.records[historyIndex].state, true);
-            else renderHistory();
+            } else {
+                renderHistory();
+            }
             return;
         }
 
         if (choosingRole) {
             selection::hall(this);
             for (auto role : {TowerRole::Guardian, TowerRole::FaultBot, TowerRole::Alchemist}) {
-                selection::portal(this,role,[this,role]{newRun(role);});
+                selection::portal(this, role, [this, role] { newRun(role); });
             }
-            trail::caption(this,u8"取 消",22,{550,39},0xe6d9c2);
-            trail::hotspot(this,{550,39},{158,53},"cancel",[this] {
-                if(pending)return;
-                choosingRole=false;
+            trail::caption(this, u8"取 消", 22, {550, 39}, 0xe6d9c2);
+            trail::hotspot(this, {550, 39}, {158, 53}, "cancel", [this] {
+                if (pending) {
+                    return;
+                }
+                choosingRole = false;
                 redrawSummary();
             });
             return;
@@ -917,8 +1071,12 @@ private:
 
             button(u8"冒险记录 (" + std::to_string(archive.records.size()) + ")",
                 {550, 150}, [this] {
-                    if (pending) return;
-                    showingHistory = true; historyIndex = -1; historyPage = 0;
+                    if (pending) {
+                        return;
+                    }
+                    showingHistory = true;
+                    historyIndex = -1;
+                    historyPage = 0;
                     redrawSummary();
                 });
             button(u8"返回主菜单", {550, 65}, [this] {
@@ -972,13 +1130,21 @@ private:
             }
         );
 
-        if (!log.empty()) button(u8"战斗日志", {650, 685}, [this] {
-            if (pending) return;
-            showingLog = !showingLog; showingRelics = false;
-            logPage = std::max(0, (static_cast<int>(log.size())-1)/8);
-            redrawSummary();
-        });
-        if (showingLog) { renderCombatLog(); return; }
+        if (!log.empty()) {
+            button(u8"战斗日志", {650, 685}, [this] {
+                if (pending) {
+                    return;
+                }
+                showingLog = !showingLog;
+                showingRelics = false;
+                logPage = std::max(0, (static_cast<int>(log.size()) - 1) / 8);
+                redrawSummary();
+            });
+        }
+        if (showingLog) {
+            renderCombatLog();
+            return;
+        }
 
         if (showingRelics) {
             renderRelics();
@@ -1099,22 +1265,27 @@ private:
         }
 
         battle::backdrop(this);
-        text(u8"第 " + std::to_string(campaign.floor+1) + u8" 层  /  " + nodeName(campaign.current),
-             20,{550,640},{235,204,143});
+        text(u8"第 " + std::to_string(campaign.floor + 1) + u8" 层  /  " +
+                 nodeName(campaign.current),
+             20, {550, 640}, {235, 204, 143});
         using battle::Look;
         using battle::Motion;
-        const auto opponent=campaign.current==Campaign::Boss ? Look::Monarch :
-            campaign.current==Campaign::Elite ? Look::Elite : enemyVariant ? Look::Sentry : Look::Warden;
+        const auto opponent = campaign.current == Campaign::Boss    ? Look::Monarch :
+            campaign.current == Campaign::Elite ? Look::Elite : enemyVariant                        ? Look::Sentry : Look::Warden;
         battle::actor(this,battle::heroLook(role),hp > 0 ? heroMotion : Motion::Fall,false);
-        battle::actor(this,opponent,enemy>0?enemyMotion:Motion::Fall,true);
-        heroMotion=enemyMotion=Motion::Idle;
-        const auto meter=[this](float center,const std::string& name,int health,int maximum,Color4B color) {
-            text(name+"   "+std::to_string(health)+" / "+std::to_string(maximum),22,{center,605});
-            panel({center-124,580},{248,8},{54,60,76,255});
-            if(health>0) panel({center-124,580},{248.f*health/maximum,8},color);
+        battle::actor(this, opponent, enemy > 0 ? enemyMotion : Motion::Fall, true);
+        heroMotion = enemyMotion = Motion::Idle;
+        const auto meter = [this](float center, const std::string& name, int health, int maximum,
+                                  Color4B color) {
+            text(name + "   " + std::to_string(health) + " / " + std::to_string(maximum), 22,
+                 {center, 605});
+            panel({center - 124, 580}, {248, 8}, {54, 60, 76, 255});
+            if (health > 0) {
+                panel({center - 124, 580}, {248.f * health / maximum, 8}, color);
+            }
         };
-        meter(230,towerRoleName(role),hp,loadout().maxHp,{96,203,181,255});
-        meter(865,enemyName(),enemy,campaign.enemyHp(),{239,118,106,255});
+        meter(230, towerRoleName(role), hp, loadout().maxHp, {96, 203, 181, 255});
+        meter(865, enemyName(), enemy, campaign.enemyHp(), {239, 118, 106, 255});
         std::string status = u8"格挡 " + std::to_string(block);
         const bool showOverload = role == TowerRole::FaultBot && hp > 0 && enemy > 0;
         if (showOverload) {
@@ -1123,10 +1294,10 @@ private:
                 : u8"  ·  满 5 格挡触发过载";
         }
         text(status,showOverload ? 18 : 20,{230,371},{147,212,248});
-        text(u8"格挡 "+std::to_string(enemyBlock)+u8"    力量 "+std::to_string(enemyStrength)+
-             u8"    毒 "+std::to_string(enemyPoison),19,{865,371},{236,194,163});
-        text(enemy>0?u8"敌方意图  "+intentText():u8"已击败",20,{550,393},{255,185,138});
-        text(message,20,{550,324},{235,204,143})->setName("battleHint");
+        text(u8"格挡 " + std::to_string(enemyBlock) + u8"    力量 " +std::to_string(enemyStrength) +
+             u8"    毒 " + std::to_string(enemyPoison),19, {865, 371}, {236, 194, 163});
+        text(enemy > 0 ? u8"敌方意图  " + intentText() : u8"已击败", 20, {550, 393},{255, 185, 138});
+        text(message, 20, {550, 324}, {235, 204, 143})->setName("battleHint");
 
         if (!log.empty()) {
             text(
@@ -1149,10 +1320,11 @@ private:
                  ++i) {
 
                 const auto prefix = log[i].find(']');
-                auto line = text(prefix == std::string::npos ? log[i] : log[i].substr(prefix+1),
+                auto line = text(prefix == std::string::npos ? log[i] : log[i].substr(prefix + 1),
                                  17, {550, y}, {179, 194, 211});
-                if (line->getContentSize().width > 314)
+                if (line->getContentSize().width > 314) {
                     line->setScale(314 / line->getContentSize().width);
+                }
                 y -= 26.0f;
             }
         }
@@ -1194,7 +1366,7 @@ private:
                 const float x = left + i * 194.0f;
                 const auto& card = loadout().cards[hand[i]];
 
-                attachCard(i,card,{x,159});
+                attachCard(i, card, {x, 159});
             }
 
             button(
