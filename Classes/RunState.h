@@ -33,7 +33,7 @@ struct RunState {
     int enemyBlock = 0;
     int enemyStrength = 0;
     int enemyPoison = 0;
-    int enemyVariant = 0; // 0: original enemy, 1: ordinary shield sentry
+    int enemyVariant = 0;  // 0: original enemy, 1: ordinary shield sentry
 
     TowerRole role = TowerRole::Legacy;
     EnemyIntent intent;
@@ -45,11 +45,15 @@ struct RunState {
     unsigned long long runId = 0;
 
     void ensureRunId() {
-        if (runId) return;
+        if (runId) {
+            return;
+        }
         const auto now = std::chrono::high_resolution_clock::now().time_since_epoch().count();
         runId = static_cast<unsigned long long>(now) ^
-            (static_cast<unsigned long long>(rng()) << 32) ^ rng();
-        if (!runId) runId = 1;
+                (static_cast<unsigned long long>(rng()) << 32) ^ rng();
+        if (!runId) {
+            runId = 1;
+        }
     }
 
 
@@ -204,6 +208,7 @@ struct RunState {
         relics.clear();
         equipStartingRelic();
 
+        // 战斗和地图各自保存生命值，开局时都取同一份角色配置。
         hp = campaign.hp = loadout().maxHp;
         energy = loadout().maxEnergy;
 
@@ -265,20 +270,27 @@ struct RunState {
     }
 
     const char* enemyName() const {
-        if (campaign.current == Campaign::Boss) return u8"灰烬守卫";
-        if (campaign.current == Campaign::Elite) return u8"精英守卫";
+        if (campaign.current == Campaign::Boss) {
+            return u8"灰烬守卫";
+        }
+        if (campaign.current == Campaign::Elite) {
+            return u8"精英守卫";
+        }
         return enemyVariant ? u8"持盾哨兵" : u8"守塔者";
     }
 
     void updateEnemyIntent() {
-        if (turn < 1 || hp <= 0 || enemy <= 0) return;
-        const auto next = planEnemy(campaign.current, turn,
-            enemy <= campaign.enemyHp()/2, enemyStrength, enemyVariant);
+        if (turn < 1 || hp <= 0 || enemy <= 0) {
+            return;
+        }
+        // 半血临界点也进入狂暴。预告只更新意图，伤害留到敌方行动时结算。
+        const auto next = planEnemy(campaign.current, turn, enemy <= campaign.enemyHp() / 2,
+                                    enemyStrength, enemyVariant);
         if (next.damage != intent.damage || next.hits != intent.hits ||
             next.guard != intent.guard || next.strengthGain != intent.strengthGain) {
             logEvent(std::string(enemyName()) + u8"意图更新：伤害 " + std::to_string(next.damage) +
-                u8" × " + std::to_string(next.hits) + u8"，护盾 " + std::to_string(next.guard) +
-                u8"，力量 " + std::to_string(next.strengthGain));
+                     u8" × " + std::to_string(next.hits) + u8"，护盾 " +
+                     std::to_string(next.guard) + u8"，力量 " + std::to_string(next.strengthGain));
         }
         intent = next;
     }
@@ -291,39 +303,58 @@ struct RunState {
                 std::shuffle(drawPile.begin(), drawPile.end(), rng);
                 logEvent(u8"抽牌堆耗尽：弃牌堆洗入抽牌堆");
             }
-            if (drawPile.empty()) break;
-            hand.push_back(drawPile.back()); drawPile.pop_back(); ++drawn;
+            if (drawPile.empty()) {
+                break;
+            }
+            hand.push_back(drawPile.back());
+            drawPile.pop_back();
+            ++drawn;
         }
-        if (drawn) logEvent(u8"抽牌 " + std::to_string(drawn) + u8" 张");
-        if (drawn < count && hand.size() < 5)
+        if (drawn) {
+            logEvent(u8"抽牌 " + std::to_string(drawn) + u8" 张");
+        }
+        if (drawn < count && hand.size() < 5) {
             logEvent(u8"抽牌堆与弃牌堆均为空，停止抽牌");
+        }
         return drawn;
     }
 
+    // index 是手牌位置，hand[index] 才是卡牌库下标，两者必须依次校验。
     bool canPlayCard(int index, std::string& reason) const {
         if (view != Fight || !campaign.active || turn < 1 || hp <= 0) {
-            reason = u8"当前不在可出牌的玩家回合"; return false;
+            reason = u8"当前不在可出牌的玩家回合";
+            return false;
         }
-        if (enemy <= 0) { reason = u8"没有存活的敌方目标"; return false; }
+        if (enemy <= 0) {
+            reason = u8"没有存活的敌方目标";
+            return false;
+        }
         if (index < 0 || index >= static_cast<int>(hand.size())) {
-            reason = u8"这张牌不在你的手牌中"; return false;
+            reason = u8"这张牌不在你的手牌中";
+            return false;
         }
-        const int card = hand[index];
-        if (card < 0 || card >= static_cast<int>(loadout().cards.size()) ||
-            std::find(deck.begin(), deck.end(), card) == deck.end()) {
-            reason = u8"卡牌不属于当前角色的牌组"; return false;
+        const int cardIndex = hand[index];
+        if (cardIndex < 0 || cardIndex >= static_cast<int>(loadout().cards.size()) ||
+            std::find(deck.begin(), deck.end(), cardIndex) == deck.end()) {
+            reason = u8"卡牌不属于当前角色的牌组";
+            return false;
         }
-        if (energy < loadout().cards[card].energyCost) {
-            reason = u8"能量不足"; return false;
+        if (energy < loadout().cards[cardIndex].energyCost) {
+            reason = u8"能量不足";
+            return false;
         }
-        reason.clear(); return true;
+        reason.clear();
+        return true;
     }
 
     bool playHandCard(int index, spire::AttackResult& result, std::string& reason) {
-        if (!canPlayCard(index, reason)) return false;
-        const int card = hand[index];
-        result = applyPlayerCard(loadout().cards[card]);
-        discard.push_back(card); hand.erase(hand.begin()+index);
+        if (!canPlayCard(index, reason)) {
+            return false;
+        }
+        const int cardIndex = hand[index];
+        result = applyPlayerCard(loadout().cards[cardIndex]);
+        discard.push_back(cardIndex);
+        hand.erase(hand.begin() + index);
         updateEnemyIntent();
         return true;
     }
@@ -379,9 +410,13 @@ struct RunState {
 
     bool valid() const {
         const auto& c = campaign;
-        if (!c.routeValid()) return false;
+        if (!c.routeValid()) {
+            return false;
+        }
 
-        if (enemyVariant < 0 || enemyVariant > 1) return false;
+        if (enemyVariant < 0 || enemyVariant > 1) {
+            return false;
+        }
 
         if (role < TowerRole::Legacy || role > TowerRole::FaultBot) return false;
 
@@ -585,10 +620,15 @@ struct RunState {
             s << static_cast<int>(id) << ' ';
         }
 
-        s << int(campaign.generated) << ' ';
-        for (const auto& row : campaign.layout)
-            for (auto node : row) s << int(node) << ' ';
-        for (int lane : campaign.path) s << lane << ' ';
+        s << static_cast<int>(campaign.generated) << ' ';
+        for (const auto& row : campaign.layout) {
+            for (auto node : row) {
+                s << static_cast<int>(node) << ' ';
+            }
+        }
+        for (int lane : campaign.path) {
+            s << lane << ' ';
+        }
         s << runId << ' ' << enemyVariant << ' ';
         s << "END";
         return s.str();
@@ -637,7 +677,7 @@ struct RunState {
             return false;
         }
 
-        t.campaign.current = Campaign::Node(n);
+        t.campaign.current = static_cast<Campaign::Node>(n);
 
         if (!(s >> t.hp
                 >> t.enemy
@@ -795,28 +835,41 @@ struct RunState {
             t.equipStartingRelic();
         }
 
+        // 从第 7 版起保存地图和路径。先校验整数范围，再转为节点枚举。
         if (version >= 7) {
             int generated = -1;
-            if (!(s >> generated) || generated < 0 || generated > 1) return false;
+            if (!(s >> generated) || generated < 0 || generated > 1) {
+                return false;
+            }
             t.campaign.generated = generated != 0;
             for (auto& row : t.campaign.layout) {
                 for (auto& node : row) {
                     int value = -1;
-                    if (!(s >> value) || value < Campaign::Combat || value > Campaign::Boss) return false;
+                    if (!(s >> value) || value < Campaign::Combat || value > Campaign::Boss) {
+                        return false;
+                    }
                     node = static_cast<Campaign::Node>(value);
                 }
             }
-            for (int& lane : t.campaign.path)
-                if (!(s >> lane)) return false;
+            for (int& lane : t.campaign.path) {
+                if (!(s >> lane)) {
+                    return false;
+                }
+            }
         } else {
-            // Older saves know only the last position. Do not invent earlier choices.
+            // 老存档只记录最近的位置，不补造之前的路线。
             const int row = t.campaign.positionRow();
-            if (row >= 0 && row < Campaign::floors)
+            if (row >= 0 && row < Campaign::floors) {
                 t.campaign.path[row] = t.campaign.lane;
+            }
         }
 
-        if (version >= 8 && !(s >> t.runId)) return false;
-        if (version >= 9 && !(s >> t.enemyVariant)) return false;
+        if (version >= 8 && !(s >> t.runId)) {
+            return false;
+        }
+        if (version >= 9 && !(s >> t.enemyVariant)) {
+            return false;
+        }
 
         if (!(s >> end) || end != "END" || !t.valid()) {
             return false;
