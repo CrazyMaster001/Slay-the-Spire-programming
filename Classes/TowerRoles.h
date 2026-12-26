@@ -89,7 +89,7 @@ inline void appendRoleRewards(TowerRole role, TowerLoadout& loadout) {
 // initialPile 则按实际张数重复记录下标。例如 4 张“打击”在 cards 中
 // 只有一份，但 initialPile 里会出现 4 次同一个下标。
 inline TowerLoadout loadTowerRole(TowerRole role) {
-    auto character = makeTowerCharacter(role);
+    const auto character = makeTowerCharacter(role);
     if (!character) {
         // 没有对应角色（例如旧存档的 Legacy）时给一套最小可用的牌组，
         // 保证读档后仍能进入战斗，而不是直接崩溃。
@@ -106,10 +106,14 @@ inline TowerLoadout loadTowerRole(TowerRole role) {
     //   existing 指向库中已有的同 id 卡牌；找不到时等于 end()，
     //   此时先 push_back 一份定义，再用它的下标记录到 initialPile。
     for (const auto& card : character->createInitialDeck()) {
-        const auto existing = std::find_if(loadout.cards.begin(), loadout.cards.end(),
+        const auto existing = std::find_if(
+            loadout.cards.begin(), loadout.cards.end(),
             [&card](const spire::CardDefinition& other) { return card.id == other.id; });
+        // push_back 可能导致迭代器失效，扩容之前先保存下标。
         const auto index = static_cast<int>(existing - loadout.cards.begin());
-        if (existing == loadout.cards.end()) loadout.cards.push_back(card);
+        if (existing == loadout.cards.end()) {
+            loadout.cards.push_back(card);
+        }
         loadout.initialPile.push_back(index);
     }
 
