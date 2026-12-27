@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+// 记录一局冒险的进度、牌组和战斗状态
 struct RunState {
     // 数值写入存档，新增状态只能追加。
     enum View {
@@ -22,10 +23,10 @@ struct RunState {
         Reward
     } view = Map;
 
-    Campaign campaign;
+    Campaign campaign;  // 地图进度，包括层数、路线和当前节点
 
-    int hp = 60;
-    int enemy = 42;
+    int hp = 60;  // 战斗中的生命值，结算后要同步到 campaign.hp
+    int enemy = 42;  // 敌人剩余的生命值
     int block = 0;
     int energy = 3;
     int turn = 0;
@@ -36,14 +37,15 @@ struct RunState {
     int enemyVariant = 0;  // 0: original enemy, 1: ordinary shield sentry
 
     TowerRole role = TowerRole::Legacy;
-    EnemyIntent intent;
+    EnemyIntent intent;  // 敌人本回合准备执行的动作
 
     // 支持深拷贝，可以随 RunState 一起保存快照。
     spire::RelicManager relics;
 
-    unsigned long long revision = 0;
-    unsigned long long runId = 0;
+    unsigned long long revision = 0;  // 存档的修订号
+    unsigned long long runId = 0;  // 同一局共用这个编号，方便历史记录去重
 
+    // 还没有编号时，用当前时间和随机数生成一个，0 留作未分配的标记
     void ensureRunId() {
         if (runId) {
             return;
@@ -57,6 +59,7 @@ struct RunState {
     }
 
 
+    // 三个数组存的都是卡牌编号，分别对应抽牌堆、弃牌堆和手牌
     std::vector<int> drawPile;
     std::vector<int> discard;
     std::vector<int> hand;
@@ -67,11 +70,12 @@ struct RunState {
     // 当前战后选牌候选。
     std::vector<int> reward;
 
-    std::mt19937 rng{std::random_device{}()};
+    std::mt19937 rng{std::random_device{}()};  // 洗牌和抽取奖励共用，存档时也要保存它的状态
 
     static const std::size_t maxLogLines = 60;
     std::vector<std::string> log;
 
+    // 日志只保留最近 60 条，超出时删掉最早的一条
     void logEvent(const std::string& text) {
         log.push_back(
             "[第 " + std::to_string(turn) + " 回合] " + text
@@ -82,10 +86,12 @@ struct RunState {
         }
     }
 
+    // 按角色取得只读配置，包括生命上限、初始牌组和奖励池
     const TowerLoadout& loadout() const {
         return towerLoadout(role);
     }
 
+    // 为当前角色装备初始遗物
     void equipStartingRelic() {
         using spire::RelicId;
         switch (role) {
@@ -119,6 +125,7 @@ struct RunState {
         return owner;
     }
 
+    // 遗物效果结算后，把临时角色的数值写回本局
     void syncRelicOwner(const spire::Character& owner) {
         hp = std::min(loadout().maxHp, owner.hp());
         campaign.hp = hp;
@@ -133,6 +140,7 @@ struct RunState {
         }
     }
 
+    // 触发战斗开始时的遗物效果
     void applyBattleStartRelics() {
         if (hp <= 0) {
             return;
@@ -145,6 +153,7 @@ struct RunState {
         appendRelicLog(events);
     }
 
+    // 出牌可能同时影响玩家和敌人，结算后两边都要更新
     void applyCardRelics(const spire::CardDefinition& card) {
         if (hp <= 0) {
             return;
@@ -152,6 +161,7 @@ struct RunState {
 
         auto owner = makeRelicOwner();
 
+        // 用敌人的当前血量、护盾和中毒层数还原目标
         spire::Combatant target(campaign.enemyHp());
         target.takeDamage(target.maxHp() - enemy);
         target.gainBlock(enemyBlock);
@@ -172,6 +182,7 @@ struct RunState {
         appendRelicLog(events);
     }
 
+    // 双方都存活且仍在战斗中，才触发回合结束效果
     void applyTurnEndRelics() {
         if (view != Fight || hp <= 0 || enemy <= 0) {
             return;
@@ -202,6 +213,7 @@ struct RunState {
         return true;
     }
 
+    // 选定角色后，重新设置初始遗物、生命值、能量和牌组
     void chooseRole(TowerRole selected) {
         role = selected;
 
@@ -216,9 +228,11 @@ struct RunState {
         reward.clear();
     }
 
+    // 进入新战斗，保留地图上的血量，重置上一场的战斗数据
     void beginFight() {
         hp = campaign.hp;
         enemy = campaign.enemyHp();
+        // 普通战斗走中间列时遇到持盾哨兵
         enemyVariant = campaign.current == Campaign::Combat && campaign.lane == 1 ? 1 : 0;
 
         enemyBlock = 0;
@@ -228,6 +242,7 @@ struct RunState {
         block = 0;
         turn = 0;
 
+        // 复制一份牌组再洗牌，战斗中抽牌不会改变 deck
         drawPile = deck;
         discard.clear();
         hand.clear();
@@ -241,11 +256,13 @@ struct RunState {
         );
     }
 
+    // 开始玩家回合，先按角色规则处理格挡和能量
     void beginPlayerTurn() {
         ++turn;
 
         auto character = makeTowerCharacter(role);
 
+        // 把上回合的格挡交给角色，由 beginTurn 决定保留多少
         if (character) {
             character->gainBlock(block);
             character->beginTurn();
@@ -286,6 +303,7 @@ struct RunState {
         // 半血临界点也进入狂暴。预告只更新意图，伤害留到敌方行动时结算。
         const auto next = planEnemy(campaign.current, turn, enemy <= campaign.enemyHp() / 2,
                                     enemyStrength, enemyVariant);
+        // 只有意图发生变化时才写日志
         if (next.damage != intent.damage || next.hits != intent.hits ||
             next.guard != intent.guard || next.strengthGain != intent.strengthGain) {
             logEvent(std::string(enemyName()) + u8"意图更新：伤害 " + std::to_string(next.damage) +
@@ -295,9 +313,11 @@ struct RunState {
         intent = next;
     }
 
+    // 手牌最多 5 张，返回这次实际抽到的张数
     int drawCards(int count) {
         int drawn = 0;
         while (drawn < count && hand.size() < 5) {
+            // 抽牌堆用完后，将弃牌堆洗回去
             if (drawPile.empty() && !discard.empty()) {
                 drawPile.swap(discard);
                 std::shuffle(drawPile.begin(), drawPile.end(), rng);
@@ -306,6 +326,7 @@ struct RunState {
             if (drawPile.empty()) {
                 break;
             }
+            // 从数组末尾取牌，取完后移出抽牌堆
             hand.push_back(drawPile.back());
             drawPile.pop_back();
             ++drawn;
@@ -334,6 +355,7 @@ struct RunState {
             return false;
         }
         const int cardIndex = hand[index];
+        // 牌库里有这张牌，还要确认本局确实拥有它
         if (cardIndex < 0 || cardIndex >= static_cast<int>(loadout().cards.size()) ||
             std::find(deck.begin(), deck.end(), cardIndex) == deck.end()) {
             reason = u8"卡牌不属于当前角色的牌组";
@@ -347,18 +369,22 @@ struct RunState {
         return true;
     }
 
+    // 出牌失败时通过 reason 说明原因，成功时用 result 返回攻击结果
     bool playHandCard(int index, spire::AttackResult& result, std::string& reason) {
         if (!canPlayCard(index, reason)) {
             return false;
         }
         const int cardIndex = hand[index];
         result = applyPlayerCard(loadout().cards[cardIndex]);
+        // 把卡牌编号放进弃牌堆，再按位置从手牌中删掉这一张
         discard.push_back(cardIndex);
         hand.erase(hand.begin() + index);
+        // 敌人可能刚好降到半血，需要重新计算意图
         updateEnemyIntent();
         return true;
     }
 
+    // 打乱奖励池的副本，最多取前 3 张作为候选
     void beginReward() {
         reward.clear();
 
@@ -384,6 +410,7 @@ struct RunState {
             return false;
         }
 
+        // index 是选项位置，加入 deck 的是该位置对应的卡牌编号
         const int card = reward[index];
 
         deck.push_back(card);
@@ -397,6 +424,7 @@ struct RunState {
         return true;
     }
 
+    // 跳过奖励只清空候选，原牌组不变
     bool skipReward() {
         if (view != Reward) {
             return false;
@@ -408,6 +436,7 @@ struct RunState {
         return true;
     }
 
+    // 检查这一局的各项数据能否互相对应
     bool valid() const {
         const auto& c = campaign;
         if (!c.routeValid()) {
@@ -432,6 +461,7 @@ struct RunState {
             }
         }
 
+        // 奖励候选必须来自当前角色的奖励池
         for (int card : reward) {
             if (std::find(
                     loadout().rewardPool.begin(),
@@ -441,6 +471,7 @@ struct RunState {
             }
         }
 
+        // 离开奖励界面就要清空候选，选牌时则至少要有一张
         if (view != Reward && !reward.empty()) {
             return false;
         }
@@ -450,6 +481,7 @@ struct RunState {
             return false;
         }
 
+        // 检查双方的数值范围，生命和能量上限由角色决定
         if (c.hp < 0 ||
             c.hp > loadout().maxHp ||
             c.floor < 0 ||
@@ -480,6 +512,7 @@ struct RunState {
             return false;
         }
 
+        // 走完 5 层才算通关，只有战斗和营火界面处于节点中
         if (c.complete != (c.floor == 5) ||
             c.active != (view == Fight || view == Camp)) {
             return false;
@@ -493,6 +526,7 @@ struct RunState {
             return false;
         }
 
+        // 当前节点要和地图上记录的行列对应
         if (c.active &&
             (c.lane < 0 ||
              c.floor >= 5 ||
@@ -510,6 +544,7 @@ struct RunState {
                 return false;
             }
 
+            // 战斗中两处生命值要一致，手牌也不能超过 5 张
             if (c.current == Campaign::Rest ||
                 hp != c.hp ||
                 turn < 1 ||
@@ -521,6 +556,7 @@ struct RunState {
             // 三个牌堆的并集必须恰好等于本局牌组。
             auto remaining = deck;
 
+            // 每找到一张就从副本中删掉一次，这样重复牌的张数也能核对
             for (const auto* pile : {&drawPile, &discard, &hand}) {
                 for (int card : *pile) {
                     const auto match = std::find(
@@ -529,6 +565,7 @@ struct RunState {
                         card
                     );
 
+                    // 找不到说明牌堆里多了一张，或出现了不属于本局的牌
                     if (match == remaining.end()) {
                         return false;
                     }
@@ -537,6 +574,7 @@ struct RunState {
                 }
             }
 
+            // 副本中还有剩余，说明三个牌堆合起来少了牌
             if (!remaining.empty()) {
                 return false;
             }
@@ -545,6 +583,7 @@ struct RunState {
         return true;
     }
 
+    // 按固定顺序把本局状态写成字符串，读档时按同样的顺序取出
     std::string encode() const {
         std::ostringstream s;
 
@@ -577,6 +616,7 @@ struct RunState {
         s << int(role) << ' '
           << enemyPoison << ' ';
 
+        // 每个牌堆先写张数，再依次写卡牌编号
         for (const auto* pile : {&drawPile, &discard, &hand}) {
             s << pile->size() << ' ';
 
@@ -595,6 +635,7 @@ struct RunState {
             s << value << ' ';
         }
 
+        // 保存随机数生成器的当前状态，读档后从这里接着生成
         s << rng << ' ';
 
         s << log.size() << ' ';
@@ -602,6 +643,7 @@ struct RunState {
         for (const auto& line : log) {
             std::string token = line;
 
+            // 用 0x1F 暂时代替空格，避免读档时一条日志被拆开
             std::replace(
                 token.begin(),
                 token.end(),
@@ -620,6 +662,7 @@ struct RunState {
             s << static_cast<int>(id) << ' ';
         }
 
+        // 地图布局和实际走过的路线分开保存
         s << static_cast<int>(campaign.generated) << ' ';
         for (const auto& row : campaign.layout) {
             for (auto node : row) {
@@ -634,11 +677,13 @@ struct RunState {
         return s.str();
     }
 
+    // 尝试恢复一局游戏，全部检查通过后才更新 out
     static bool decode(const std::string& data, RunState& out) {
         if (data.size() > 40000) {
             return false;
         }
 
+        // 先读到临时对象 t，读档中途失败不会覆盖原来的状态
         RunState t;
         std::istringstream s(data);
 
@@ -649,6 +694,7 @@ struct RunState {
         int v = 0;
         int n = 0;
 
+        // 检查存档标识和版本，避免按错误的格式继续读取
         if (!(s >> magic >> version) ||
             magic != "CARDTOWER" ||
             version < 1 ||
@@ -660,6 +706,7 @@ struct RunState {
             return false;
         }
 
+        // 第 5 版才加入选牌界面，旧版本的界面编号最大为 3
         if (version < 5 && v > 3) {
             return false;
         }
@@ -687,6 +734,7 @@ struct RunState {
             return false;
         }
 
+        // 从第 2 版开始直接读取敌人意图，第 1 版按旧伤害公式补回
         if (version >= 2) {
             if (!(s >> t.enemyBlock
                     >> t.enemyStrength
@@ -708,6 +756,7 @@ struct RunState {
             t.role = static_cast<TowerRole>(v);
         }
 
+        // 先确定角色，再按该角色的牌库范围检查每张牌的编号
         for (auto* pile : {&t.drawPile, &t.discard, &t.hand}) {
             if (!(s >> n) || n < 0 || n > 100) {
                 return false;
@@ -725,6 +774,7 @@ struct RunState {
             }
         }
 
+        // 第 5 版开始单独保存完整牌组和待选奖励
         if (version >= 5) {
             if (!(s >> n) || n < 0 || n > 100) {
                 return false;
@@ -757,6 +807,7 @@ struct RunState {
                 t.reward.push_back(v);
             }
         } else {
+            // 旧版把三个牌堆合起来还原牌组，合并后为空就使用初始牌组
             for (const auto* pile :
                  {&t.drawPile, &t.discard, &t.hand}) {
 
@@ -794,6 +845,7 @@ struct RunState {
                     return false;
                 }
 
+                // 将写入时替换的空格还原
                 std::replace(
                     token.begin(),
                     token.end(),
@@ -805,6 +857,7 @@ struct RunState {
             }
         }
 
+        // 从第 6 版开始，按存档中的编号顺序恢复遗物
         if (version >= 6) {
             std::size_t count = 0;
 
@@ -864,6 +917,7 @@ struct RunState {
             }
         }
 
+        // 第 8 版增加单局编号，第 9 版增加普通敌人的变体编号
         if (version >= 8 && !(s >> t.runId)) {
             return false;
         }
@@ -871,6 +925,7 @@ struct RunState {
             return false;
         }
 
+        // 检查结束标记和整局状态，END 后只允许有空白字符
         if (!(s >> end) || end != "END" || !t.valid()) {
             return false;
         }
@@ -885,6 +940,7 @@ struct RunState {
         return true;
     }
 
+    // 敌方护盾先抵消伤害，返回实际扣掉的生命值
     int hitEnemy(int damage) {
         const int absorbed = std::min(enemyBlock, damage);
         enemyBlock -= absorbed;
@@ -895,6 +951,7 @@ struct RunState {
         return loss;
     }
 
+    // 结算卡牌效果和能量消耗，手牌的移动由 playHandCard 处理
     spire::AttackResult applyPlayerCard(
         const spire::CardDefinition& card) {
 
@@ -918,6 +975,7 @@ struct RunState {
                 logEvent(u8"过载消耗 " + std::to_string(result.blockSpent) +
                          u8" 格挡，伤害 +" + std::to_string(result.bonusDamage));
             }
+            // 先结算本次攻击，再叠加这张牌新施加的中毒
             target.addPoison(card.poison);
 
             enemy = target.hp();
@@ -927,6 +985,7 @@ struct RunState {
             character->gainBlock(card.block);
             block = character->block();
         } else {
+            // 旧版角色直接计算伤害和格挡，用前后差值求敌人损失的护盾
             const int previousBlock = enemyBlock;
 
             result.hpLost = hitEnemy(card.damage);
@@ -978,6 +1037,7 @@ struct RunState {
         return result;
     }
 
+    // 单独结算毒伤，更新敌人血量和剩余中毒层数
     int resolveEnemyPoison() {
         if (!enemyPoison || !enemy) {
             return 0;
@@ -1004,6 +1064,7 @@ struct RunState {
         return loss;
     }
 
+    // 执行已经生成的敌人意图，返回玩家实际损失的生命值
     int resolveEnemy() {
         if (hp <= 0 || enemy <= 0) {
             return 0;
@@ -1012,6 +1073,7 @@ struct RunState {
         enemyBlock = 0;
         const int before = hp;
 
+        // 每一击都用剩余格挡抵消伤害，玩家死亡就停止连击
         for (int hit = 0; hit < intent.hits && hp > 0; ++hit) {
             const int absorbed = std::min(block, intent.damage);
 
@@ -1019,6 +1081,7 @@ struct RunState {
             hp = std::max(0, hp - (intent.damage - absorbed));
         }
 
+        // 攻击结束后再获得本次护盾和力量，力量最多累积到 50
         enemyBlock = intent.guard;
         enemyStrength = std::min(
             50,
@@ -1057,6 +1120,7 @@ struct RunState {
 
 // 原有存档自测。
 inline int saveStateSelfTest() {
+    // 自测返回 0 表示通过，其他返回值用来定位失败的检查
     RunState s, t;
 
     s.campaign.enter(1);
@@ -1076,6 +1140,7 @@ inline int saveStateSelfTest() {
 
     s.logEvent("测试日志：中文与 空格 都要还原");
 
+    // 读档后重新编码应与原文相同，下一次生成的随机数也应一致
     if (!RunState::decode(s.encode(), t) ||
         s.encode() != t.encode() ||
         s.rng() != t.rng()) {
@@ -1095,6 +1160,7 @@ inline int saveStateSelfTest() {
         return 21;
     }
 
+    // 分别模拟手牌多一张、能量超上限和两处生命值不一致
     auto bad = s;
     bad.hand.push_back(0);
     if (RunState::decode(bad.encode(), t)) return 22;
@@ -1107,12 +1173,14 @@ inline int saveStateSelfTest() {
     bad.campaign.hp = 24;
     if (RunState::decode(bad.encode(), t)) return 24;
 
+    // 每隔 97 个字符截断一次，检查不完整的存档是否会被拒绝
     for (std::size_t i = 0; i < s.encode().size(); i += 97) {
         if (RunState::decode(s.encode().substr(0, i), t)) {
             return 25;
         }
     }
 
+    // 在营火中存档，读档后应能继续休息并回到地图
     RunState camp;
     camp.campaign.enter(0);
     camp.campaign.completeBattle(true);
@@ -1143,6 +1211,7 @@ inline int enemySelfTest() {
         return 50;
     }
 
+    // 精英每击 5 点，连击两次。7 点格挡挡住第一击后还剩 2 点，最后扣 3 点血
     RunState s;
     s.hp = 60;
     s.block = 7;
@@ -1154,6 +1223,7 @@ inline int enemySelfTest() {
         return 51;
     }
 
+    // 精英获得 8 点护盾。连续受到两次 6 点攻击，第二次才会扣 4 点血
     s.intent = planEnemy(Campaign::Elite, 2, false, 0);
     s.resolveEnemy();
 
@@ -1168,6 +1238,7 @@ inline int enemySelfTest() {
         return 53;
     }
 
+    // 首领重击 14 点，狂暴和力量各加 2 点，合计 18 点
     s.block = 100;
     s.intent = planEnemy(Campaign::Boss, 3, true, 2);
 
@@ -1203,6 +1274,7 @@ inline int enemySelfTest() {
         return 56;
     }
 
+    // 手动拼出第 1 版存档，检查能否补回旧版的敌人意图
     std::ostringstream legacy;
 
     legacy << "CARDTOWER 1 "
@@ -1264,6 +1336,7 @@ inline int rewardSelfTest() {
         return 62;
     }
 
+    // 检查三张候选都来自奖励池，并且彼此不重复
     for (int i = 0; i < 3; ++i) {
         if (std::find(
                 s.loadout().rewardPool.begin(),
@@ -1277,6 +1350,7 @@ inline int rewardSelfTest() {
         }
     }
 
+    // 选牌前存档，读档后候选牌的顺序也要保持不变
     RunState restored;
 
     if (!RunState::decode(s.encode(), restored)) return 65;
@@ -1287,6 +1361,7 @@ inline int rewardSelfTest() {
         return 66;
     }
 
+    // 选第二张，检查它是否追加到了牌组末尾
     const int chosen = restored.reward[1];
 
     if (!restored.takeReward(1) ||
@@ -1302,6 +1377,7 @@ inline int rewardSelfTest() {
     if (!RunState::decode(restored.encode(), s)) return 69;
     if (s.deck != restored.deck) return 70;
 
+    // 换一个角色测试跳过奖励，牌组内容应保持不变
     RunState skip;
     skip.chooseRole(TowerRole::Alchemist);
     skip.campaign.enter(0);
@@ -1320,6 +1396,7 @@ inline int rewardSelfTest() {
         return 71;
     }
 
+    // 再开一场战斗，检查抽牌堆的张数是否等于更新后的牌组张数
     RunState next;
     next.chooseRole(TowerRole::Guardian);
     next.campaign.enter(0);
