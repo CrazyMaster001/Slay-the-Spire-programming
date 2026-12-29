@@ -219,6 +219,9 @@ private:
 // 铁甲战士：高生命值，依靠护盾积累获得稳定防御。
 class Ironclad final : public Character {
 public:
+    // 守御者每回合可带入的格挡上限，选角说明也读取此值。
+    static constexpr int kRetainedBlock = 8;
+
     Ironclad() : Character("铁甲战士", 80) {}
 
     CharacterType type() const override {
@@ -226,7 +229,7 @@ public:
     }
 
     std::string mechanicDescription() const override {
-        return "坚守：自己的回合开始时，最多保留 8 点护盾。";
+        return "坚守：自己的回合开始时，最多保留 " + std::to_string(kRetainedBlock) + " 点护盾。";
     }
 
     std::vector<CardDefinition> createInitialDeck() const override {
@@ -259,13 +262,17 @@ public:
 
 protected:
     int blockRetentionLimit() const override {
-        return 8;
+        return kRetainedBlock;
     }
 };
 
 // 静默猎手：生命值较低，通过叠毒与消耗中毒选择输出时机。
 class Silent final : public Character {
 public:
+    // 毒刃的触发消耗和伤害奖励是两个独立的平衡参数。
+    static constexpr int kPoisonCost = 3;
+    static constexpr int kBonusDamage = 6;
+
     Silent() : Character("静默猎手", 70) {}
 
     CharacterType type() const override {
@@ -273,8 +280,9 @@ public:
     }
 
     std::string mechanicDescription() const override {
-        return "毒刃：直接攻击前，若目标至少有 3 层中毒，"
-               "消耗 3 层，使本次攻击增加 6 点伤害。";
+        const auto cost = std::to_string(kPoisonCost);
+        return "毒刃：直接攻击前，若目标至少有 " + cost + " 层中毒，消耗 " +
+               cost + " 层，使本次攻击增加 " + std::to_string(kBonusDamage) + " 点伤害。";
     }
 
     std::vector<CardDefinition> createInitialDeck() const override {
@@ -307,9 +315,9 @@ public:
 protected:
     void modifyAttack(
         Combatant& target, AttackResult& result) override {
-        if (target.consumePoison(3)) {
-            result.poisonConsumed = 3;
-            result.bonusDamage = 6;
+        if (target.consumePoison(kPoisonCost)) {
+            result.poisonConsumed = kPoisonCost;
+            result.bonusDamage = kBonusDamage;
         }
     }
 };
@@ -328,8 +336,9 @@ public:
     }
 
     std::string mechanicDescription() const override {
-        return u8"过载：攻击前若有至少 5 格挡，"
-               u8"消耗 5 格挡，使本次攻击额外造成 8 点伤害。";
+        const auto required = std::to_string(cost);
+        return u8"过载：攻击前若有至少 " + required + u8" 格挡，消耗 " +
+               required + u8" 格挡，使本次攻击额外造成 " + std::to_string(bonus) + u8" 点伤害。";
     }
 
     std::vector<CardDefinition> createInitialDeck() const override {

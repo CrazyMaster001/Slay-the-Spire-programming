@@ -15,6 +15,35 @@
 
 USING_NS_CC;
 
+namespace {
+const Color3B kEnemyBuff(240, 210, 140);  // 敌人获得增益时的金色浮字
+constexpr int kTextLayer = 2, kMenuLayer = kTextLayer + 1;  // 按钮覆盖普通文字
+const Color3B kArchiveError(255, 150, 130);  // 记录读写失败时的警示色
+// 三种列表的可用空间不同，分别按历史按钮、卡面和日志行高确定每页容量。
+constexpr int kHistoryRows = 5;
+constexpr int kDeckColumns = 5;
+constexpr int kLogRows = 8;
+// 行距取自原版排版。历史项是可点击按钮，日志行只展示文字，因而后者更密。
+constexpr float kListTitleY = stage::kHeight - 80;
+constexpr float kPageButtonOffset = 250;  // 左右翻页按钮分别偏离页码的距离
+constexpr float kLogPagerOffset = 290;    // 日志页码旁还有保留条数，额外让出文字宽度
+constexpr int kFeedbackFont = 27, kLogHeadingFont = 30;
+// 进度和历史记录均轮换写入两个文件，读写必须遍历同一组槽位。
+constexpr int kSaveSlots = 2;
+constexpr float kHistoryPitch = 65;
+constexpr float kLogPitch = 49;
+constexpr float kDeckPitch = battle::kCardWidth + 22;
+constexpr float kHomePitch = 85;  // 首页从底部向上依次排四个入口
+constexpr float kHomeBottom = 65;
+enum HomeRow { BackToMenu, History, Start, ContinueRun };
+constexpr float homeButtonY(int row) { return kHomeBottom + row * kHomePitch; }
+
+int pageCount(int count, int capacity) {
+    // 向上取整，空列表仍显示第 1 页。
+    return std::max(1, (count + capacity - 1) / capacity);
+}
+}  // namespace
+
 class TowerScene : public Layer, private RunState {
 private:
     bool home = true;
@@ -28,7 +57,9 @@ private:
     bool showingHistory = false;
     int historyIndex = -1;
     int historyPage = 0;
-    int summaryTab = 0;
+    // 顺序与结算页签数组一致。
+    enum SummaryTab { Overview, Deck, Relics };
+    int summaryTab = Overview;
     int summaryPage = 0;
 
 
@@ -67,7 +98,7 @@ private:
 
         label->setPosition(position);
         label->setColor(color);
-        addChild(label, 2);
+        addChild(label, kTextLayer);
 
         return label;
     }
@@ -97,7 +128,7 @@ private:
         auto label = Label::createWithSystemFont(
             title,
             uiFontName(),
-            23
+            stage::font::button
         );
 
         auto item = MenuItemLabel::create(
@@ -109,7 +140,7 @@ private:
 
         auto menu = Menu::create(item, nullptr);
         menu->setPosition(position);
-        addChild(menu, 3);
+        addChild(menu, kMenuLayer);
     }
 
     std::string savePath(int slot) {
@@ -122,7 +153,7 @@ private:
     void load() {
         auto files = FileUtils::getInstance();
 
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < kSaveSlots; ++i) {
             if (!files->isFileExist(savePath(i))) {
                 continue;
             }
@@ -152,7 +183,7 @@ private:
         ++revision;
 
         const auto data = encode();
-        const auto path = savePath(int(revision % 2));
+        const auto path = savePath(int(revision % kSaveSlots));
 
         RunState verified;
         auto files = FileUtils::getInstance();
@@ -185,7 +216,7 @@ private:
     void loadArchive() {
         auto files = FileUtils::getInstance();
         bool foundFile = false, loadedValidArchive = false;
-        for (int slot = 0; slot < 2; ++slot) {
+        for (int slot = 0; slot < kSaveSlots; ++slot) {
             const auto path = archivePath(slot);
             if (!files->isFileExist(path)) {
                 continue;
@@ -210,7 +241,7 @@ private:
         if (!candidate.add(*this, static_cast<long long>(std::time(nullptr)))) {
             return;
         }
-        const auto path = archivePath(static_cast<int>(candidate.revision % 2));
+        const auto path = archivePath(static_cast<int>(candidate.revision % kSaveSlots));
         auto files = FileUtils::getInstance();
         RunArchive verified;
         archiveFailed = !files->writeStringToFile(candidate.encode(), path) ||
@@ -232,32 +263,37 @@ private:
     }
 
     void renderHistory() {
-        text(u8"冒险记录", 36, {550, 620}, {235, 204, 143});
-        text(u8"最近 10 局 · 点击查看结算、路线、牌组与遗物", 21, {550, 565});
+        constexpr float kFirstRowY = 480, kPagerY = 155;  // 标题下方到翻页按钮之间排五行
+        constexpr float kDescriptionY = kListTitleY - 55;
+        constexpr float kEmptyY = stage::kCenterY + 10;  // 空状态略高于画布中心
+        constexpr float kBackY = kPagerY - 70;
+        text(u8"冒险记录", stage::font::pageTitle, {stage::kCenterX, kListTitleY}, stage::ink::title);
+        text(u8"最近 " + std::to_string(RunArchive::kMaxRecords) + u8" 局 · 点击查看结算、路线、牌组与遗物", stage::font::emphasis, {stage::kCenterX, kDescriptionY});
         if (archive.records.empty()) {
-            text(u8"还没有已结束的冒险，完成一局后会自动记录。", 23, {550, 360});
+            text(u8"还没有已结束的冒险，完成一局后会自动记录。", stage::font::button, {stage::kCenterX, kEmptyY});
         }
-        const int pages = std::max(1, (static_cast<int>(archive.records.size()) + 4) / 5);
+        const int pages = pageCount(static_cast<int>(archive.records.size()), kHistoryRows);
         historyPage = std::max(0, std::min(historyPage, pages - 1));
-        for (int i = historyPage * 5;
-             i < static_cast<int>(archive.records.size()) && i < historyPage * 5 + 5; ++i) {
+        for (int i = historyPage * kHistoryRows;
+             i < static_cast<int>(archive.records.size()) && i < (historyPage + 1) * kHistoryRows; ++i) {
             const auto& record = archive.records[i];
             const auto& state = record.state;
             const auto title = recordDate(record.endedAt) + "   " + towerRoleName(state.role) +
                                (state.campaign.complete ? u8" · 通关" : u8" · 失败") + u8" · 第 " +
-                               std::to_string(std::min(5, state.campaign.floor + 1)) + u8" 层";
-            button(title, {550, 480.0f - (i % 5) * 65}, [this, i] {
+                               std::to_string(state.campaign.displayFloor()) + u8" 层";
+            button(title, {stage::kCenterX, kFirstRowY - (i % kHistoryRows) * kHistoryPitch}, [this, i] {
                 if (pending) {
                     return;
                 }
                 historyIndex = i;
-                summaryTab = summaryPage = 0;
+                summaryTab = Overview;
+                summaryPage = 0;
                 redrawSummary();
             });
         }
-        text(std::to_string(historyPage + 1) + " / " + std::to_string(pages), 20, {550, 155});
+        text(std::to_string(historyPage + 1) + " / " + std::to_string(pages), stage::font::body, {stage::kCenterX, kPagerY});
         if (historyPage > 0) {
-            button(u8"上一页", {300, 155}, [this] {
+            button(u8"上一页", {stage::kCenterX - kPageButtonOffset, kPagerY}, [this] {
                 if (pending) {
                     return;
                 }
@@ -266,7 +302,7 @@ private:
             });
         }
         if (historyPage + 1 < pages) {
-            button(u8"下一页", {800, 155}, [this] {
+            button(u8"下一页", {stage::kCenterX + kPageButtonOffset, kPagerY}, [this] {
                 if (pending) {
                     return;
                 }
@@ -274,7 +310,7 @@ private:
                 redrawSummary();
             });
         }
-        button(u8"返回首页", {550, 85}, [this] {
+        button(u8"返回首页", {stage::kCenterX, kBackY}, [this] {
             if (pending) {
                 return;
             }
@@ -287,11 +323,15 @@ private:
     void renderSummary(const RunState& state, bool historical) {
         const auto date =
             historical ? recordDate(archive.records[historyIndex].endedAt) : std::string();
+        // 结算页底部按钮成对居中，单个返回按钮占用同一行。错误信息放在按钮下方。
+        constexpr float kActionY = 56, kActionPitch = 332, kErrorY = kActionY - 42;
+        constexpr float kDeckPagerY = 122, kEmptyRelicY = 226;
         summit::vista(this, state, date);
         const std::string tabs[] = {u8"概览", u8"最终牌组  " + std::to_string(state.deck.size()),
                                     u8"持有遗物  " + std::to_string(state.relics.size())};
-        for (int tab = 0; tab < 3; ++tab) {
-            summit::tab(this, tab, tabs[tab], summaryTab == tab, [this, tab] {
+        constexpr int kTabCount = sizeof(tabs) / sizeof(tabs[0]);
+        for (int tab = 0; tab < kTabCount; ++tab) {
+            summit::tab(this, tab, kTabCount, tabs[tab], summaryTab == tab, [this, tab] {
                 if (pending || summaryTab == tab) {
                     return;
                 }
@@ -300,27 +340,27 @@ private:
                 redrawSummary();
             });
         }
-        if (summaryTab == 0) {
+        if (summaryTab == Overview) {
             summit::routeLine(this, state.campaign);
-        } else if (summaryTab == 1) {
+        } else if (summaryTab == Deck) {
             std::map<int, int> counts;
             for (int card : state.deck) {
                 ++counts[card];
             }
             const std::vector<std::pair<int, int>> entries(counts.begin(), counts.end());
             const int total = static_cast<int>(entries.size());
-            const int pages = std::max(1, (total + 4) / 5);
+            const int pages = pageCount(total, kDeckColumns);
             summaryPage = std::max(0, std::min(summaryPage, pages - 1));
-            const int start = summaryPage * 5;
-            const int shown = std::min(5, total - start);
+            const int start = summaryPage * kDeckColumns;
+            const int shown = std::min(kDeckColumns, total - start);
             for (int index = 0; index < shown; ++index) {
                 const auto& entry = entries[start + index];
                 summit::deckCard(this, state.loadout().cards[entry.first], entry.second,
-                                 550.f + (index - (shown - 1) * .5f) * 192);
+                                 stage::rowX(index, shown, kDeckPitch));
             }
-            text(std::to_string(summaryPage + 1) + " / " + std::to_string(pages), 19, {550, 122});
+            text(std::to_string(summaryPage + 1) + " / " + std::to_string(pages), stage::font::detail, {stage::kCenterX, kDeckPagerY});
             if (summaryPage > 0) {
-                button(u8"上一页", {300, 122}, [this] {
+                button(u8"上一页", {stage::kCenterX - kPageButtonOffset, kDeckPagerY}, [this] {
                     if (pending) {
                         return;
                     }
@@ -329,7 +369,7 @@ private:
                 });
             }
             if (summaryPage + 1 < pages) {
-                button(u8"下一页", {800, 122}, [this] {
+                button(u8"下一页", {stage::kCenterX + kPageButtonOffset, kDeckPagerY}, [this] {
                     if (pending) {
                         return;
                     }
@@ -340,14 +380,14 @@ private:
         } else {
             const auto infos = state.relics.getRelicInfos();
             if (infos.empty()) {
-                text(u8"本局没有获得遗物", 24, {550, 226});
+                text(u8"本局没有获得遗物", stage::font::heading, {stage::kCenterX, kEmptyRelicY});
             }
             for (int index = 0; index < static_cast<int>(infos.size()); ++index) {
                 summit::relicDisplay(this, infos[index], index, static_cast<int>(infos.size()));
             }
         }
         if (historical) {
-            summit::action(this, {550, 56}, u8"返回记录列表", "back-list", false, [this] {
+            summit::action(this, {stage::kCenterX, kActionY}, u8"返回记录列表", "back-list", false, [this] {
                 if (pending) {
                     return;
                 }
@@ -355,9 +395,9 @@ private:
                 redrawSummary();
             });
         } else {
-            summit::action(this, {384, 56}, u8"开始新的挑战", "new-challenge", true,
+            summit::action(this, {stage::kCenterX - kActionPitch / 2, kActionY}, u8"开始新的挑战", "new-challenge", true,
                            [this] { showRoleSelection(); });
-            summit::action(this, {716, 56}, u8"查看冒险记录", "history", false, [this] {
+            summit::action(this, {stage::kCenterX + kActionPitch / 2, kActionY}, u8"查看冒险记录", "history", false, [this] {
                 if (pending) {
                     return;
                 }
@@ -368,7 +408,7 @@ private:
                 redrawSummary();
             });
             if (archiveFailed) {
-                text(u8"本局记录保存失败，请稍后重试。", 17, {550, 14}, {255, 150, 130});
+                text(u8"本局记录保存失败，请稍后重试。", stage::font::compact, {stage::kCenterX, kErrorY}, kArchiveError);
             }
         }
     }
@@ -409,7 +449,8 @@ private:
         showingRelics = false;
         showingHistory = false;
         showingLog = false;
-        summaryTab = summaryPage = 0;
+        summaryTab = Overview;
+        summaryPage = 0;
         home = false;
 
         refresh();
@@ -428,35 +469,24 @@ private:
                 for (const auto& effect : feedback) {
                     auto label = text(
                         effect.label,
-                        27,
+                        kFeedbackFont,
                         effect.position,
                         effect.color
                     );
 
-                    label->setLocalZOrder(8);
-
-                    label->runAction(
-                        Sequence::create(
-                            Spawn::create(
-                                MoveBy::create(.65f, {0, 45}),
-                                FadeOut::create(.65f),
-                                nullptr
-                            ),
-                            RemoveSelf::create(),
-                            nullptr
-                        )
-                    );
-
+                    battle::floatFeedback(label, stage::kFeedbackLayer);
                 }
 
                 feedback.clear();
 
                 if (animated) {
+                    // 原版在挥击收招后即允许下一次操作，不等待浮字完全消失。
+                    constexpr float kInputLockSeconds = .38f;
                     scheduleOnce(
                         [this](float) {
                             pending = false;
                         },
-                        .38f,
+                        kInputLockSeconds,
                         "unlock"
                     );
                 } else {
@@ -469,20 +499,24 @@ private:
     }
 
     void renderCombatLog() {
-        text(u8"战斗日志 · 按结算顺序", 30, {550, 620}, {235, 204, 143});
-        const int pages = std::max(1, (static_cast<int>(log.size()) + 7) / 8);
+        constexpr float kFirstRowY = 550, kPagerY = 115;  // 顶部留标题，底部留操作区
+        constexpr float kLogMargin = 70, kLineGap = 3;  // 日志正文与画布边、相邻行的净距
+        constexpr float kBackY = kPagerY - 60;
+        text(u8"战斗日志 · 按结算顺序", kLogHeadingFont, {stage::kCenterX, kListTitleY}, stage::ink::title);
+        const int pages = pageCount(static_cast<int>(log.size()), kLogRows);
         logPage = std::max(0, std::min(logPage, pages - 1));
-        for (int i = logPage * 8; i < static_cast<int>(log.size()) && i < logPage * 8 + 8; ++i) {
+        for (int i = logPage * kLogRows; i < static_cast<int>(log.size()) && i < (logPage + 1) * kLogRows; ++i) {
             auto label =
-                text(std::to_string(i + 1) + ". " + log[i], 18, {550, 550.0f - (i % 8) * 49});
-            label->setDimensions(960, 46);
+                text(std::to_string(i + 1) + ". " + log[i], stage::font::hint, {stage::kCenterX, kFirstRowY - (i % kLogRows) * kLogPitch});
+            label->setDimensions(stage::kWidth - 2 * kLogMargin, kLogPitch - kLineGap);  // 两侧留白，行间留缝
             label->setAlignment(TextHAlignment::LEFT, TextVAlignment::CENTER);
         }
         text(
-            std::to_string(logPage + 1) + " / " + std::to_string(pages) + u8" · 保留最近 60 条事件",
-            18, {550, 115});
+            std::to_string(logPage + 1) + " / " + std::to_string(pages) + u8" · 保留最近 " +
+                std::to_string(maxLogLines) + u8" 条事件",
+            stage::font::hint, {stage::kCenterX, kPagerY});
         if (logPage > 0) {
-            button(u8"上一页", {260, 115}, [this] {
+            button(u8"上一页", {stage::kCenterX - kLogPagerOffset, kPagerY}, [this] {
                 if (pending) {
                     return;
                 }
@@ -491,7 +525,7 @@ private:
             });
         }
         if (logPage + 1 < pages) {
-            button(u8"下一页", {840, 115}, [this] {
+            button(u8"下一页", {stage::kCenterX + kLogPagerOffset, kPagerY}, [this] {
                 if (pending) {
                     return;
                 }
@@ -499,7 +533,7 @@ private:
                 redrawSummary();
             });
         }
-        button(u8"返回", {550, 55}, [this] {
+        button(u8"返回", {stage::kCenterX, kBackY}, [this] {
             if (pending) {
                 return;
             }
@@ -561,13 +595,13 @@ private:
     void renderMap() {
         trail::valley(this, campaign, loadout().maxHp, deck.size());
         for (int row = 0; row < Campaign::floors; ++row) {
-            for (int column = 0; column < 3; ++column) {
+            for (int column = 0; column < Campaign::kLaneCount; ++column) {
                 if (row == Campaign::floors - 1 && column != Campaign::kBossLane) {
                     continue;
                 }
                 trail::marker(this, campaign, row, column, nodeName(campaign.node(row, column)));
                 if (campaign.available(row, column)) {
-                    trail::hotspot(this, trail::landmark(row, column) + Vec2(0, -8), {118, 106},
+                    trail::routeButton(this, row, column,
                                    "route-" + std::to_string(column),
                                    [this, column] { enterNode(column); });
                 }
@@ -582,7 +616,8 @@ private:
         preview.rest(maximum);
         const int heal = preview.hp - campaign.hp;
         trail::campsite(this, role, campaign.hp, maximum, heal);
-        trail::hotspot(this, {550, 79}, {312, 64}, "rest", [this, maximum, heal] {
+        trail::hotspot(this, trail::restCenter(),
+                       {2 * trail::kRestHalfWidth, 2 * trail::kRestHalfHeight}, "rest", [this, maximum, heal] {
             if (pending || view != Camp || !campaign.rest(maximum)) {
                 return;
             }
@@ -593,19 +628,26 @@ private:
             static_cast<Label*>(getChildByName("restCaption"))->setString(u8"整装出发");
             static_cast<Label*>(getChildByName("health"))
                 ->setString(u8"生命  " + std::to_string(hp) + " / " + std::to_string(maximum));
+            // 血条先填满，浮字继续上升，最后停留片刻再切回地图。
+            constexpr float kHealSeconds = .55f, kRiseSeconds = .85f, kLeaveSeconds = 1.05f;
             if (auto recovery = getChildByName("recovery")) {
-                recovery->runAction(ScaleTo::create(.55f, 1, 1));
+                recovery->runAction(ScaleTo::create(kHealSeconds, 1, 1));
             }
+            // 回复量从营地角色上方浮出，浅绿色与血条相呼应。
+            const Vec2 healOrigin(320, 435);
+            constexpr float kRise = 48;
+            constexpr int kHealFont = 30;
+            constexpr unsigned kHealColor = 0x8fffd2;
             auto gain =
                 trail::caption(this, heal > 0 ? u8"生命 +" + std::to_string(heal) : u8"精力充沛",
-                               30, {320, 435}, 0x8fffd2);
-            gain->runAction(MoveBy::create(.85f, {0, 48}));
+                               kHealFont, healOrigin, kHealColor);
+            gain->runAction(MoveBy::create(kRiseSeconds, {0, kRise}));
             scheduleOnce(
                 [this](float) {
                     render();
                     pending = false;
                 },
-                1.05f, "leaveCamp");
+                kLeaveSeconds, "leaveCamp");
         });
     }
 
@@ -613,7 +655,7 @@ private:
         beginPlayerTurn();
 
         updateEnemyIntent();
-        drawCards(5);
+        drawCards(kHandLimit);
     }
 
     std::string cardPreview(int index) const {
@@ -638,12 +680,15 @@ private:
         auto face = battle::cardFace(card, card.energyCost <= energy);
         face->setName("hand-" + std::to_string(index));
         face->setPosition(origin);
-        addChild(face, 4);
+        addChild(face, stage::kCardLayer);
         const bool offensive = card.damage > 0 || card.poison > 0;
-        const Rect target(offensive ? 715.f : 80.f, 348, 300, 270);
+        // 单人目标从台面上沿延伸到角色名上方，左右各留半个目标宽度。
+        constexpr float kTargetBottom = 348, kTargetWidth = 300, kTargetHeight = 270;
+        const auto target = battle::dropTarget(offensive ? battle::kEnemyX : battle::kHeroX,
+                                                kTargetBottom, kTargetWidth, kTargetHeight);
         auto glow = DrawNode::create();
         glow->setVisible(false);
-        addChild(glow, 5);
+        addChild(glow, stage::kGlowLayer);
         auto hint = static_cast<Label*>(getChildByName("battleHint"));
         auto listener = EventListenerTouchOneByOne::create();
         listener->setSwallowTouches(true);
@@ -662,48 +707,40 @@ private:
             dragStart = convertToNodeSpace(touch->getLocation());
             face->stopAllActions();
             face->setPosition(origin);
-            face->setLocalZOrder(7);
-            face->setScale(1.08f);
+            face->setLocalZOrder(stage::kDragLayer);
+            face->setScale(battle::kPickupScale);
             glow->setVisible(true);
-            glow->clear();
-            glow->drawRect(target.origin, target.origin + Vec2(300, 270), battle::tint(0xffcc7c));
+            battle::highlight(glow, target);
             hint->setString((offensive ? u8"拖到敌人  ·  " : u8"拖到自己  ·  ") +
                             cardPreview(index));
             return true;
         };
         listener->onTouchMoved = [=](Touch* touch, Event*) {
             const Vec2 point = convertToNodeSpace(touch->getLocation());
-            if (point.distance(dragStart) > 10) {
+            if (point.distance(dragStart) > battle::kTapSlop) {
                 movedCard = true;
             }
             if (!movedCard) {
                 return;
             }
-            face->setPosition(point + Vec2(0, -44));
-            face->setScale(.76f);
+            face->setPosition(point + Vec2(0, battle::kDragOffsetY));
+            face->setScale(battle::kDragScale);
             const bool matched = target.containsPoint(point);
-            glow->clear();
-            if (matched) {
-                glow->drawSolidRect(target.origin, target.origin + Vec2(300, 270),
-                                    battle::tint(0x6aface, .14f));
-            }
-            glow->drawRect(target.origin, target.origin + Vec2(300, 270),
-                           battle::tint(matched ? 0x7bffcb : 0xffcc7c));
+            battle::highlight(glow, target, matched);
         };
         // 轻触可直接出牌。拖动后必须命中目标，系统取消触摸时一律收回。
         const auto finishDrag = [=](Touch* touch, bool cancel) {
             const Vec2 point = convertToNodeSpace(touch->getLocation());
-            const bool tap = !movedCard && point.distance(dragStart) <= 10;
+            const bool tap = !movedCard && point.distance(dragStart) <= battle::kTapSlop;
             glow->setVisible(false);
-            face->setLocalZOrder(4);
+            face->setLocalZOrder(stage::kCardLayer);
             pending = false;
             if (!cancel && (tap || target.containsPoint(point))) {
                 play(index);
                 return;
             }
-            hint->setString(cancel || point.y < 300 ? u8"已取消出牌" : u8"目标不对，卡牌已收回");
-            face->runAction(Spawn::create(EaseSineOut::create(MoveTo::create(.15f, origin)),
-                                          ScaleTo::create(.15f, 1), nullptr));
+            hint->setString(cancel || point.y < battle::kCancelHintY ? u8"已取消出牌" : u8"目标不对，卡牌已收回");
+            battle::returnCard(face, origin);
         };
         listener->onTouchEnded = [finishDrag](Touch* touch, Event*) {
             finishDrag(touch, false);
@@ -759,8 +796,8 @@ private:
                 result.hpLost
                     ? "-" + std::to_string(result.hpLost)
                     : u8"格挡",
-                {865, 550},
-                {255, 150, 130}
+                {battle::kEnemyX, battle::kFeedbackY},
+                stage::ink::damage
             });
         }
 
@@ -771,15 +808,15 @@ private:
         if (block != oldBlock || result.blockSpent) {
             feedback.push_back({
                 u8"格挡 " + std::to_string(oldBlock) + u8" → " + std::to_string(block),
-                {230,550}, {120,210,255}
+                {battle::kHeroX, battle::kFeedbackY}, stage::ink::armor
             });
         }
 
         if (card.poison) {
             feedback.push_back({
                 u8"中毒 +" + std::to_string(card.poison),
-                {865, 550},
-                {155, 220, 140}
+                {battle::kEnemyX, battle::kFeedbackY},
+                stage::ink::poison
             });
         }
 
@@ -803,10 +840,11 @@ private:
             return;
         }
 
+        constexpr float kPickMessageY = stage::kCenterY - 20;  // 选牌反馈避开中间的标题
         feedback.push_back({
             u8"获得「" + loadout().cards[card].name + u8"」",
-            {550, 330},
-            {235, 204, 143}
+            {stage::kCenterX, kPickMessageY},
+            stage::ink::title
         });
 
         refresh();
@@ -829,8 +867,8 @@ private:
             feedback.push_back({
                 u8"遗物格挡 +" +
                 std::to_string(block - previousBlock),
-                {230, 550},
-                {120, 210, 255}
+                {battle::kHeroX, battle::kFeedbackY},
+                stage::ink::armor
             });
         }
 
@@ -839,8 +877,8 @@ private:
         if (poisonDamage) {
             feedback.push_back({
                 u8"毒伤 -" + std::to_string(poisonDamage),
-                {865, 550},
-                {155, 220, 140}
+                {battle::kEnemyX, battle::kFeedbackY},
+                stage::ink::poison
             });
         }
 
@@ -876,16 +914,16 @@ private:
                 damage
                     ? "-" + std::to_string(damage)
                     : u8"全部格挡",
-                {230, 550},
+                {battle::kHeroX, battle::kFeedbackY},
                 damage
-                    ? Color3B(255, 140, 120)
-                    : Color3B(120, 210, 255)
+                    ? stage::ink::hurt
+                    : stage::ink::armor
             });
         } else {
             feedback.push_back({
                 description,
-                {865, 550},
-                {240, 210, 140}
+                {battle::kEnemyX, battle::kFeedbackY},
+                kEnemyBuff
             });
         }
 
@@ -918,48 +956,55 @@ private:
     }
 
     void renderRelics() {
+        // 遗物名在框内靠上，说明与名称围绕面板中心上下对称。
+        constexpr float kTitleY = stage::kHeight - 90;
+        constexpr float kEmptyY = stage::kCenterY + 50, kBackY = 100;
+        constexpr float kTextHalfGap = 20;
+        const Color4B relicSurface(37, 46, 61, 255);
         text(
             u8"我的遗物",
-            36,
-            {550, 610},
-            {235, 204, 143}
+            stage::font::pageTitle,
+            {stage::kCenterX, kTitleY},
+            stage::ink::title
         );
 
         const auto infos = relics.getRelicInfos();
 
         if (infos.empty()) {
-            text(u8"当前没有遗物", 24, {550, 400});
+            text(u8"当前没有遗物", stage::font::heading, {stage::kCenterX, kEmptyY});
         }
 
-        float y = 510;
+        constexpr float kPanelWidth = 900, kPanelHeight = 100;
+        constexpr float kPanelGap = 30;  // 相邻遗物说明框之间的空白
+        float y = kTitleY - kPanelHeight;
 
         for (const auto& info : infos) {
             panel(
-                {100, y - 70},
-                {900, 100},
-                {37, 46, 61, 255}
+                {stage::kCenterX - kPanelWidth / 2, y - kTextHalfGap - kPanelHeight / 2},
+                {kPanelWidth, kPanelHeight},
+                relicSurface
             );
 
             text(
                 info.name,
-                26,
-                {550, y},
-                {235, 204, 143}
+                stage::font::section,
+                {stage::kCenterX, y},
+                stage::ink::title
             );
 
             text(
                 info.description,
-                20,
-                {550, y - 40},
-                {230, 235, 245}
+                stage::font::body,
+                {stage::kCenterX, y - 2 * kTextHalfGap},
+                stage::ink::body
             );
 
-            y -= 130;
+            y -= kPanelHeight + kPanelGap;
         }
 
         button(
             u8"返回",
-            {550, 100},
+            {stage::kCenterX, kBackY},
             [this] {
                 toggleRelicPanel();
             }
@@ -969,10 +1014,11 @@ private:
     void render() {
         removeAllChildren();
 
+        const Color4B canvasColor(18, 23, 36, 255);  // 冒险页的深蓝底色
         panel(
             {0, 0},
-            {1100, 700},
-            {18, 23, 36, 255}
+            {stage::kWidth, stage::kHeight},
+            canvasColor
         );
 
         if (showingHistory) {
@@ -986,11 +1032,14 @@ private:
 
         if (choosingRole) {
             selection::hall(this);
+            // 取消区居中于选角页底栏，点击范围向左右延伸，便于触摸。
+            const Size cancelArea(158, 53);
+            constexpr unsigned kCancelText = 0xe6d9c2;
             for (auto role : {TowerRole::Guardian, TowerRole::FaultBot, TowerRole::Alchemist}) {
                 selection::portal(this, role, [this, role] { newRun(role); });
             }
-            trail::caption(this, u8"取 消", 22, {550, 39}, 0xe6d9c2);
-            trail::hotspot(this, {550, 39}, {158, 53}, "cancel", [this] {
+            trail::caption(this, u8"取 消", stage::font::control, {stage::kCenterX, selection::kCancelY}, kCancelText);
+            trail::hotspot(this, {stage::kCenterX, selection::kCancelY}, cancelArea, "cancel", [this] {
                 if (pending) {
                     return;
                 }
@@ -1001,32 +1050,38 @@ private:
         }
 
         if (home) {
+            // 主标题、保存说明和进度行均以最上方的继续按钮为基准。
+            constexpr float kProgressY = homeButtonY(ContinueRun) + 45;
+            constexpr float kSaveHintY = kProgressY + 55;
+            constexpr float kTitleY = kSaveHintY + 90;
+            // 错误信息置于底部两按钮之间，按原稿向下取整。
+            constexpr float kErrorY = homeButtonY(BackToMenu) + static_cast<int>(kHomePitch / 2);
             text(
                 u8"灰烬之塔",
-                46,
-                {550, 510},
-                {235, 204, 143}
+                stage::font::banner,
+                {stage::kCenterX, kTitleY},
+                stage::ink::title
             );
 
             text(
                 u8"路线与战斗进度会在每次操作后自动保存。",
-                23,
-                {550, 420}
+                stage::font::button,
+                {stage::kCenterX, kSaveHintY}
             );
 
             if (foundSaveFile && !hasSaved) {
                 text(
                     u8"旧存档无法读取，请开始新的冒险。",
-                    20,
-                    {550, 365},
-                    {255, 160, 130}
+                    stage::font::body,
+                    {stage::kCenterX, kProgressY},
+                    stage::ink::warning
                 );
             }
 
             if (hasSaved) {
                 button(
                     runFinished(saved) ? u8"查看本局结算" : u8"继续游戏",
-                    {550, 320},
+                    {stage::kCenterX, homeButtonY(ContinueRun)},
                     [this] {
                         if (pending) {
                             return;
@@ -1048,14 +1103,14 @@ private:
                     std::string(towerRoleName(saved.role)) +
                     u8" · 第 " +
                     std::to_string(
-                        std::min(5, saved.campaign.floor + 1)
+                        saved.campaign.displayFloor()
                     ) +
                     u8" 层 · 生命 " +
                     std::to_string(saved.campaign.hp) +
                     " / " +
                     std::to_string(saved.loadout().maxHp),
-                    21,
-                    {550, 365}
+                    stage::font::emphasis,
+                    {stage::kCenterX, kProgressY}
                 );
             }
 
@@ -1063,14 +1118,14 @@ private:
                 hasSaved
                     ? u8"重新开始（覆盖旧进度）"
                     : u8"开始冒险",
-                {550, 235},
+                {stage::kCenterX, homeButtonY(Start)},
                 [this] {
                     showRoleSelection();
                 }
             );
 
             button(u8"冒险记录 (" + std::to_string(archive.records.size()) + ")",
-                {550, 150}, [this] {
+                {stage::kCenterX, homeButtonY(History)}, [this] {
                     if (pending) {
                         return;
                     }
@@ -1079,31 +1134,36 @@ private:
                     historyPage = 0;
                     redrawSummary();
                 });
-            button(u8"返回主菜单", {550, 65}, [this] {
+            button(u8"返回主菜单", {stage::kCenterX, homeButtonY(0)}, [this] {
                 if (pending) return;
                 if (auto menu = HelloWorld::createScene()) {
                     pending = true;
                     Director::getInstance()->replaceScene(menu);
                 }
             });
-            if (archiveFailed) text(u8"记录文件读取或保存失败，原记录未覆盖", 17, {550, 107}, {255,150,130});
+            if (archiveFailed) text(u8"记录文件读取或保存失败，原记录未覆盖", stage::font::compact, {stage::kCenterX, kErrorY}, kArchiveError);
             return;
         }
 
+        // 顶栏左右放保存状态、返回入口，中间两项各自按中文标题宽度留白。
+        constexpr float kToolbarY = stage::kHeight - 15;
+        constexpr float kSaveX = 125, kBackX = stage::kWidth - 130;
+        constexpr float kRelicsX = stage::kCenterX - 120, kLogX = stage::kCenterX + 100;
+        const Color3B saveError(255, 120, 110), saveSuccess(150, 180, 160);
         text(
             saveFailed
                 ? u8"保存失败，请勿退出"
                 : u8"进度已自动保存",
-            16,
-            {125, 685},
+            stage::font::note,
+            {kSaveX, kToolbarY},
             saveFailed
-                ? Color3B(255, 120, 110)
-                : Color3B(150, 180, 160)
+                ? saveError
+                : saveSuccess
         );
 
         button(
             u8"返回关卡",
-            {970, 685},
+            {kBackX, kToolbarY},
             [this] {
                 if (pending) {
                     return;
@@ -1123,7 +1183,7 @@ private:
 
         button(
             u8"遗物 (" + std::to_string(relics.size()) + ")",
-            {430, 685},
+            {kRelicsX, kToolbarY},
             [this] {
                 showingLog = false;
                 toggleRelicPanel();
@@ -1131,13 +1191,13 @@ private:
         );
 
         if (!log.empty()) {
-            button(u8"战斗日志", {650, 685}, [this] {
+            button(u8"战斗日志", {kLogX, kToolbarY}, [this] {
                 if (pending) {
                     return;
                 }
                 showingLog = !showingLog;
                 showingRelics = false;
-                logPage = std::max(0, (static_cast<int>(log.size()) - 1) / 8);
+                logPage = pageCount(static_cast<int>(log.size()), kLogRows) - 1;
                 redrawSummary();
             });
         }
@@ -1167,43 +1227,50 @@ private:
         }
 
         if (view == Reward) {
+            // 标题和提示在卡面之上。卡内三个纵向锚点从上沿或下沿量取。
+            constexpr float kTitleY = stage::kHeight - 115, kHintY = kTitleY - 50;
+            constexpr float kBottom = 245;
+            const Color3B rewardHint(184, 195, 211);
+            const Color4B attack(112, 51, 56, 255), defense(40, 79, 107, 255), poison(48, 79, 48, 255);
             text(
                 u8"战斗胜利 · 选择一张卡牌加入牌组",
-                36,
-                {550, 585},
-                {235, 204, 143}
+                stage::font::pageTitle,
+                {stage::kCenterX, kTitleY},
+                stage::ink::title
             );
 
             text(
                 u8"选中的牌会进入之后的战斗；也可以跳过，只保留现有牌组。",
-                20,
-                {550, 535},
-                {184, 195, 211}
+                stage::font::body,
+                {stage::kCenterX, kHintY},
+                rewardHint
             );
 
             const int count = static_cast<int>(reward.size());
-            const float gap = 280.0f;
-            const float left =
-                550.0f - (count - 1) * gap / 2.0f;
+            // 奖励卡有多行说明，比战斗手牌宽，两张之间留 70。
+            constexpr float kRewardWidth = 210, kRewardHeight = 250;
+            constexpr float kRewardPitch = kRewardWidth + 70;
 
+            constexpr float kNameY = kBottom + kRewardHeight - 45;
+            constexpr float kTextY = kBottom + 115, kChooseY = kBottom + 40, kSkipY = kBottom - 70;
             for (int i = 0; i < count; ++i) {
-                const float x = left + i * gap;
+                const float x = stage::rowX(i, count, kRewardPitch);
                 const auto& card = loadout().cards[reward[i]];
 
                 const auto color =
                     card.damage
-                        ? Color4B(112, 51, 56, 255)
+                        ? attack
                         : card.block
-                            ? Color4B(40, 79, 107, 255)
-                            : Color4B(48, 79, 48, 255);
+                            ? defense
+                            : poison;
 
                 panel(
-                    {x - 105, 245},
-                    {210, 250},
+                    {x - kRewardWidth / 2, kBottom},
+                    {kRewardWidth, kRewardHeight},
                     color
                 );
 
-                text(card.name, 28, {x, 450});
+                text(card.name, stage::font::cardTitle, {x, kNameY});
 
                 std::string detail =
                     u8"消耗 " +
@@ -1233,14 +1300,14 @@ private:
 
                 text(
                     detail,
-                    20,
-                    {x, 360},
-                    {230, 235, 245}
+                    stage::font::body,
+                    {x, kTextY},
+                    stage::ink::body
                 );
 
                 button(
                     u8"加入牌组",
-                    {x, 285},
+                    {x, kChooseY},
                     [this, i] {
                         pickReward(i);
                     }
@@ -1249,7 +1316,7 @@ private:
 
             button(
                 u8"跳过，不拿牌",
-                {550, 175},
+                {stage::kCenterX, kSkipY},
                 [this] {
                     if (pending) {
                         return;
@@ -1264,56 +1331,67 @@ private:
             return;
         }
 
+        // 单人战场分为顶部楼层、角色状态、手牌信息和底部操作四个区域。
+        // 回合和日志在中间一列，敌我状态在脚下，左右使用同一条基线。
+        constexpr float kFloorY = stage::kHeight - 60, kTurnY = kFloorY - 50;
+        constexpr float kLogTitleY = kTurnY - 50, kFirstLogY = kLogTitleY - 25;
+        constexpr float kStateY = battle::kFootY - 28, kIntentY = kStateY + 22;
+        constexpr float kHintY = 324, kPilesY = 270, kControlsY = 40;
+        constexpr float kEnergyX = 100, kPilesX = stage::kWidth - 230;
+        constexpr float kFinishX = stage::kWidth - 160, kGuideX = stage::kCenterX - 70;
+        constexpr float kResultY = 170;  // 战斗结束后在原手牌区显示继续或重试
+        const Color3B guide(164, 175, 195);
         battle::backdrop(this);
         text(u8"第 " + std::to_string(campaign.floor + 1) + u8" 层  /  " +
                  nodeName(campaign.current),
-             20, {550, 640}, {235, 204, 143});
+             stage::font::body, {stage::kCenterX, kFloorY}, stage::ink::title);
         using battle::Look;
         using battle::Motion;
         const auto opponent = campaign.current == Campaign::Boss    ? Look::Monarch :
-            campaign.current == Campaign::Elite ? Look::Elite : enemyVariant                        ? Look::Sentry : Look::Warden;
-        battle::actor(this,battle::heroLook(role),hp > 0 ? heroMotion : Motion::Fall,false);
+            campaign.current == Campaign::Elite ? Look::Elite : enemyVariant ? Look::Sentry : Look::Warden;
+        battle::actor(this, battle::heroLook(role), hp > 0 ? heroMotion : Motion::Fall, false);
         battle::actor(this, opponent, enemy > 0 ? enemyMotion : Motion::Fall, true);
         heroMotion = enemyMotion = Motion::Idle;
         const auto meter = [this](float center, const std::string& name, int health, int maximum,
                                   Color4B color) {
-            text(name + "   " + std::to_string(health) + " / " + std::to_string(maximum), 22,
-                 {center, 605});
-            panel({center - 124, 580}, {248, 8}, {54, 60, 76, 255});
+            constexpr float kWidth = 248, kBarY = 580, kNameY = kBarY + 25;  // 与单人角色名居中对齐
+            const Vec2 left(center - kWidth / 2, kBarY);
+            text(name + "   " + std::to_string(health) + " / " + std::to_string(maximum), stage::font::control,
+                 {center, kNameY});
+            panel(left, {kWidth, stage::kBarHeight}, stage::ink::barTrack);
             if (health > 0) {
-                panel({center - 124, 580}, {248.f * health / maximum, 8}, color);
+                panel(left, {kWidth * health / maximum, stage::kBarHeight}, color);
             }
         };
-        meter(230, towerRoleName(role), hp, loadout().maxHp, {96, 203, 181, 255});
-        meter(865, enemyName(), enemy, campaign.enemyHp(), {239, 118, 106, 255});
+        meter(battle::kHeroX, towerRoleName(role), hp, loadout().maxHp, stage::ink::playerHealth);
+        meter(battle::kEnemyX, enemyName(), enemy, campaign.enemyHp(), stage::ink::enemyHealth);
         std::string status = u8"格挡 " + std::to_string(block);
         const bool showOverload = role == TowerRole::FaultBot && hp > 0 && enemy > 0;
         if (showOverload) {
-            status += block >= spire::FaultBot::cost
-                ? u8"  ·  过载就绪（-5 格挡，+8 伤害）"
-                : u8"  ·  满 5 格挡触发过载";
+            status += u8"  ·  " + battle::overloadHint(block);
         }
-        text(status,showOverload ? 18 : 20,{230,371},{147,212,248});
+        text(status,showOverload ? stage::font::hint : stage::font::body,{battle::kHeroX, kStateY},stage::ink::playerStats);
         text(u8"格挡 " + std::to_string(enemyBlock) + u8"    力量 " +std::to_string(enemyStrength) +
-             u8"    毒 " + std::to_string(enemyPoison),19, {865, 371}, {236, 194, 163});
-        text(enemy > 0 ? u8"敌方意图  " + intentText() : u8"已击败", 20, {550, 393},{255, 185, 138});
-        text(message, 20, {550, 324}, {235, 204, 143})->setName("battleHint");
+             u8"    毒 " + std::to_string(enemyPoison),stage::font::detail, {battle::kEnemyX, kStateY}, stage::ink::enemyStats);
+        text(enemy > 0 ? u8"敌方意图  " + intentText() : u8"已击败", stage::font::body, {stage::kCenterX, kIntentY},stage::ink::intent);
+        text(message, stage::font::body, {stage::kCenterX, kHintY}, stage::ink::title)->setName("battleHint");
 
         if (!log.empty()) {
             text(
                 u8"战斗日志",
-                15,
-                {550, 540},
-                {110, 124, 146}
+                stage::font::logTitle,
+                {stage::kCenterX, kLogTitleY},
+                stage::ink::logHeading
             );
 
-            const int shown = 3;
+            const int shown = stage::kRecentEvents;
             const int first = std::max(
                 0,
                 static_cast<int>(log.size()) - shown
             );
 
-            float y = 515.0f;
+            constexpr float kTextWidth = 314, kLinePitch = 26;  // 两个角色之间的日志栏
+            float y = kFirstLogY;
 
             for (int i = first;
                  i < static_cast<int>(log.size());
@@ -1321,11 +1399,11 @@ private:
 
                 const auto prefix = log[i].find(']');
                 auto line = text(prefix == std::string::npos ? log[i] : log[i].substr(prefix + 1),
-                                 17, {550, y}, {179, 194, 211});
-                if (line->getContentSize().width > 314) {
-                    line->setScale(314 / line->getContentSize().width);
+                                 stage::font::compact, {stage::kCenterX, y}, stage::ink::logLine);
+                if (line->getContentSize().width > kTextWidth) {
+                    line->setScale(kTextWidth / line->getContentSize().width);
                 }
-                y -= 26.0f;
+                y -= kLinePitch;
             }
         }
 
@@ -1334,16 +1412,16 @@ private:
             std::to_string(energy) +
             " / " +
             std::to_string(loadout().maxEnergy),
-            24,
-            {100, 270},
-            {130, 216, 242}
+            stage::font::heading,
+            {kEnergyX, kPilesY},
+            stage::ink::energy
         );
 
         text(
             u8"回合 " + std::to_string(turn),
-            21,
-            {550, 590},
-            {164, 175, 195}
+            stage::font::emphasis,
+            {stage::kCenterX, kTurnY},
+            guide
         );
 
         text(
@@ -1351,27 +1429,28 @@ private:
             std::to_string(drawPile.size()) +
             u8"   弃牌堆 " +
             std::to_string(discard.size()),
-            19,
-            {870, 270}
+            stage::font::detail,
+            {kPilesX, kPilesY}
         );
 
         if (hp > 0 && enemy > 0) {
-            const float left =
-                550 - (static_cast<int>(hand.size()) - 1) * 97.0f;
+            // 单人牌间留 24 个设计单位，联机另有更紧凑的间隔。
+            constexpr float kHandPitch = battle::kCardWidth + 24;
+            constexpr float kHandY = 159;
 
             for (int i = 0;
                  i < static_cast<int>(hand.size());
                  ++i) {
 
-                const float x = left + i * 194.0f;
+                const float x = stage::rowX(i, static_cast<int>(hand.size()), kHandPitch);
                 const auto& card = loadout().cards[hand[i]];
 
-                attachCard(i, card, {x, 159});
+                attachCard(i, card, {x, kHandY});
             }
 
             button(
                 u8"结束回合  →",
-                {940, 40},
+                {kFinishX, kControlsY},
                 [this] {
                     endTurn();
                 }
@@ -1379,7 +1458,7 @@ private:
         } else if (enemy == 0) {
             button(
                 u8"继续爬塔  →",
-                {550, 170},
+                {stage::kCenterX, kResultY},
                 [this] {
                     if (pending) {
                         return;
@@ -1394,8 +1473,8 @@ private:
                     if (awardEliteRelic()) {
                         feedback.push_back({
                             u8"获得遗物：坚守护符",
-                            {550, 640},
-                            {235, 204, 143}
+                            {stage::kCenterX, kFloorY},
+                            stage::ink::title
                         });
                     }
 
@@ -1416,7 +1495,7 @@ private:
         } else {
             button(
                 u8"重新挑战",
-                {550, 170},
+                {stage::kCenterX, kResultY},
                 [this] {
                     showRoleSelection();
                 }
@@ -1425,9 +1504,9 @@ private:
 
         text(
             u8"攻击和毒牌拖到敌人，防御拖到自己。也可点牌。",
-            18,
-            {480, 40},
-            {164, 175, 195}
+            stage::font::hint,
+            {kGuideX, kControlsY},
+            guide
         );
     }
 
@@ -1455,27 +1534,7 @@ cocos2d::Scene* MapMenuScene::createScene() {
         return nullptr;
     }
 
-    auto director = cocos2d::Director::getInstance();
-
-    const auto size = director->getVisibleSize();
-    const auto origin = director->getVisibleOrigin();
-
-    const float scale = std::min(
-        size.width / 1100.0f,
-        size.height / 700.0f
-    );
-
-    content->setAnchorPoint(cocos2d::Vec2::ZERO);
-    content->setIgnoreAnchorPointForPosition(true);
-    content->setScale(scale);
-
-    content->setPosition(
-        origin + cocos2d::Vec2(
-            (size.width - 1100 * scale) / 2,
-            (size.height - 700 * scale) / 2
-        )
-    );
-
+    stage::fit(content);
     scene->addChild(content);
     return scene;
 }

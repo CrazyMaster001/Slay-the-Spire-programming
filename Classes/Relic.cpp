@@ -17,7 +17,7 @@ void Relic::appendLog(
 // ==================== 守护徽章 ====================
 
 std::string GuardianBadge::description() const {
-    return "每场战斗开始时获得 8 点格挡。";
+    return "每场战斗开始时获得 " + std::to_string(kStartingBlock) + " 点格挡。";
 }
 
 void GuardianBadge::onBattleStart(
@@ -28,14 +28,14 @@ void GuardianBadge::onBattleStart(
         return;
     }
 
-    owner.gainBlock(8);
-    appendLog(log, "获得 8 点格挡。");
+    owner.gainBlock(kStartingBlock);
+    appendLog(log, "获得 " + std::to_string(kStartingBlock) + " 点格挡。");
 }
 
 // ==================== 淬毒瓶 ====================
 
 std::string PoisonBottle::description() const {
-    return "使用中毒牌后，向存活目标额外施加 2 层中毒。";
+    return "使用中毒牌后，向存活目标额外施加 " + std::to_string(kExtraPoison) + " 层中毒。";
 }
 
 void PoisonBottle::onCardPlayed(
@@ -51,11 +51,11 @@ void PoisonBottle::onCardPlayed(
         return;
     }
 
-    target->addPoison(2);
+    target->addPoison(kExtraPoison);
 
     appendLog(
         log,
-        "额外施加 2 层中毒，当前中毒 " +
+        "额外施加 " + std::to_string(kExtraPoison) + " 层中毒，当前中毒 " +
         std::to_string(target->poison()) +
         " 层。"
     );

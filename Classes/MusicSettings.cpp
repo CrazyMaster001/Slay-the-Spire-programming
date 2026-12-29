@@ -13,6 +13,7 @@
 
 #include "cocos2d.h"
 #include "MusicSettings.h"
+#include "StageLayout.h"
 #include "audio/include/AudioEngine.h"
 #include "UIFont.h"
 
@@ -33,16 +34,61 @@ namespace {
 // UserDefault 键名。一旦发布就不要再改，否则玩家保存的音量会丢失。
 const char* const kVolumeKey = "cardtower.music.volume";
 
-const float kDefaultVolume = 0.5f;   // 首次进入的默认音量
-const float kVolumeStep    = 0.1f;   // 每次微调的步长
-const float kMinVolume     = 0.0f;
-const float kMaxVolume     = 1.0f;
+// 引擎接收归一化音量，界面以百分比显示。原版默认半音量，按钮每次增减十个百分点。
+// 保持直接除以 100 得到单精度步长，避免从已取整的显示值反推拖动位置。
+constexpr float kMinVolume = 0, kMaxVolume = 1;
+constexpr int kPercentScale = 100, kStepPercent = 10;
+constexpr float kDefaultVolume = (kMinVolume + kMaxVolume) / 2;
+constexpr float kVolumeStep = static_cast<float>(kStepPercent) / kPercentScale;
 
-// 滑条尺寸（设计画布单位）。轨道宽 280，滑块半径取轨道高的 1.6 倍。
-const float kSliderTrackWidth  = 280.0f;
-const float kSliderTrackHeight = 8.0f;
-const float kSliderKnobRadius  = kSliderTrackHeight * 1.6f;
+// 沿用原版的万分之一满量程容差。两者可独立调整，前者过滤拖动抖动，后者吸收连续减法残差。
+// 静音按钮比较原始值，文字按整数百分比四舍五入。极小的正音量可能显示 0% 但仍可按下静音。
+constexpr float kSliderChangeEpsilon = .0001f;
+constexpr float kMuteThreshold = .0001f;
 
+bool isAudible(float volume) { return volume > kMuteThreshold; }
+
+int volumePercent(float volume) {
+    return static_cast<int>(std::lround(volume * kPercentScale));
+}
+
+// 以应用画布中心为原点，向右、向上为正。以下边距、字号和行距均沿用原面板的设计单位。
+// 半宽和半高从画布四边等量内收，背景、描边和点击判定共用同一矩形。
+constexpr float kMargin = 40;
+constexpr float kHalfWidth = stage::kAppWidth / 2 - kMargin;
+constexpr float kHalfHeight = stage::kAppHeight / 2 - kMargin;
+
+// 轨道两端给圆点和触摸留白。最小宽高取一个设计单位，避免触摸换算时除零或圆点消失。
+constexpr float kTrackInset = 60, kSliderTrackHeight = 8, kMinTrackSize = 1;
+constexpr float kSliderTrackWidth = 2 * (kHalfWidth - kTrackInset);
+constexpr float kKnobRatio = 1.6f;    // 圆点半径相对轨道高度的倍数
+constexpr float kCoreRatio = .5f;     // 金色内芯半径为外圈半径的一半
+constexpr float kTouchDiameters = 2;  // 纵向热区取两个圆点直径
+
+// 中线放滑条。上方由标题向下排署名和音量，下方按整行间距排微调和试听。
+// 关闭按钮贴近底边，许可信息在它上面一行。左右微调按钮关于静音按钮镜像。
+constexpr float kTitleInset = 32, kTitleToCredit = 23, kCreditToVolume = 28;
+constexpr float kTitleY = kHalfHeight - kTitleInset;
+constexpr float kCreditY = kTitleY - kTitleToCredit;
+constexpr float kVolumeY = kCreditY - kCreditToVolume;
+constexpr float kRowPitch = 32, kStepInset = 82;
+constexpr float kStepX = kHalfWidth - kStepInset;
+constexpr float kPreviewY = -2 * kRowPitch;
+constexpr float kCloseInset = 13, kLicenseToClose = 18;
+constexpr float kCloseY = -kHalfHeight + kCloseInset;
+constexpr float kLicenseY = kCloseY + kLicenseToClose;
+
+// 音乐面板按较小的应用画布缩放，独立于冒险画布的字号。长许可链接用最小一档以保持单行。
+constexpr float kTitleFont = 26, kVolumeFont = 18, kButtonFont = 18;
+constexpr float kWarningFont = 14, kCreditFont = 13, kLicenseFont = 11;
+const Color3B kCreditColor(185, 198, 216);      // 署名与许可共用低对比度的蓝灰文字
+const Color4B kPanelColor(28, 34, 48, 255);     // 深色不透明底板
+const Color4F kBorderColor(.42f, .48f, .58f, 1);
+const Color4B kDimColor(0, 0, 0, 160);         // 半透明黑色，保留主界面轮廓
+
+// 层级也影响触摸分发顺序。保留原有间隔，让控件先于底板和遮罩接收事件。
+constexpr int kOverlayDepth = 10000;  // 整个模态层覆盖场景内所有控件和浮字
+enum PanelDepth { kShade = 0, kPanel = 1, kBorder = 2, kSlider = 3, kLabel = 5, kMenu = 6 };
 using cocos2d::experimental::AudioEngine;
 const char* const kMusicBaseName = "music";
 int musicId = AudioEngine::INVALID_AUDIO_ID;
@@ -136,13 +182,14 @@ private:
             return false;
         }
 
-        trackWidth_  = std::max(1.0f, trackWidth);
-        trackHeight_ = std::max(1.0f, trackHeight);
-        knobRadius_  = trackHeight_ * 1.6f;   // 圆点比轨道高，便于抓取
+        trackWidth_  = std::max(kMinTrackSize, trackWidth);
+        trackHeight_ = std::max(kMinTrackSize, trackHeight);
+        knobRadius_  = trackHeight_ * kKnobRatio;   // 圆点比轨道高，便于抓取
         onChanged_   = std::move(onChanged);
 
         // 触控热区比可见轨道大一圈，手指点偏一点也能命中。
-        setContentSize(Size(trackWidth_ + knobRadius_ * 2, knobRadius_ * 4));
+        const float diameter = 2 * knobRadius_;
+        setContentSize(Size(trackWidth_ + diameter, diameter * kTouchDiameters));
 
         // 锚点居中，position 就是整个控件的中心，
         // 这样外部只需关心「滑条中心放在哪」，不必自己算半高偏移。
@@ -170,11 +217,14 @@ private:
         const float top    = bottom + trackHeight_;
         const float middle = (bottom + top) * 0.5f;
 
+        const Color4F trackColor(.20f, .24f, .31f, 1);
+        const Color4F activeColor(.92f, .80f, .56f, 1);  // 填充条和滑块内圈同色
+        const Color4F rimColor(.96f, .94f, .88f, 1);
         // 轨道底色
         canvas_->drawSolidRect(
             Vec2(left, bottom),
             Vec2(left + trackWidth_, top),
-            Color4F(0.20f, 0.24f, 0.31f, 1.0f));
+            trackColor);
 
         // 已选中的音量
         const float filled = left + trackWidth_ * value_;
@@ -182,14 +232,14 @@ private:
             canvas_->drawSolidRect(
                 Vec2(left, bottom),
                 Vec2(filled, top),
-                Color4F(0.92f, 0.80f, 0.56f, 1.0f));
+                activeColor);
         }
 
         // 滑块圆点：外圈浅色 + 内圈金色，和整体配色统一
         canvas_->drawDot(Vec2(filled, middle), knobRadius_,
-                         Color4F(0.96f, 0.94f, 0.88f, 1.0f));
-        canvas_->drawDot(Vec2(filled, middle), knobRadius_ * 0.5f,
-                         Color4F(0.92f, 0.80f, 0.56f, 1.0f));
+                         rimColor);
+        canvas_->drawDot(Vec2(filled, middle), knobRadius_ * kCoreRatio,
+                         activeColor);
     }
 
     void installTouchListener() {
@@ -235,7 +285,7 @@ private:
     void applyTouchX(float localX) {
         const float value = clampVolume((localX - knobRadius_) / trackWidth_);
 
-        if (std::fabs(value - value_) < 0.0001f) {
+        if (std::fabs(value - value_) < kSliderChangeEpsilon) {
             return;
         }
 
@@ -275,10 +325,10 @@ public:
         const Size visible = Director::getInstance()->getVisibleSize();
         const Vec2 origin  = Director::getInstance()->getVisibleOrigin();
 
-        scale_  = std::min(visible.width / 480.0f, visible.height / 320.0f);
+        scale_  = std::min(visible.width / stage::kAppWidth, visible.height / stage::kAppHeight);
         center_ = origin + Vec2(visible.width * 0.5f, visible.height * 0.5f);
         volume_ = loadSavedVolume();
-        lastVolume_ = volume_ > 0.0001f ? volume_ : kDefaultVolume;
+        lastVolume_ = isAudible(volume_) ? volume_ : kDefaultVolume;
 
         buildBackground(visible, origin);
         buildPanel();
@@ -307,10 +357,10 @@ private:
 
     void buildBackground(const Size& visible, const Vec2& origin) {
         // 半透明遮罩：压暗下层界面，同时拦截点击，避免误触底层按钮。
-        auto dim = LayerColor::create(Color4B(0, 0, 0, 160),
+        auto dim = LayerColor::create(kDimColor,
                                       visible.width, visible.height);
         dim->setPosition(origin);
-        addChild(dim, 0);
+        addChild(dim, kShade);
 
         // 遮罩的监听器最后才会收到触摸（z 最小），因此只有点击面板外
         // 或没被任何控件认领的触摸才会走到这里，此时关闭面板。
@@ -325,16 +375,16 @@ private:
     }
 
     void buildPanel() {
-        panel_ = LayerColor::create(Color4B(28, 34, 48, 255),
-                                    scaled(400), scaled(240));
-        panel_->setPosition(at(-200, -120));
-        addChild(panel_, 1);
+        panel_ = LayerColor::create(kPanelColor,
+                                    scaled(2 * kHalfWidth), scaled(2 * kHalfHeight));
+        panel_->setPosition(at(-kHalfWidth, -kHalfHeight));
+        addChild(panel_, kPanel);
 
         // 纯色面板加一圈细描边，层次更清楚。
         auto border = DrawNode::create();
-        border->drawRect(at(-200, -120), at(200, 120),
-                         Color4F(0.42f, 0.48f, 0.58f, 1.0f));
-        addChild(border, 2);
+        border->drawRect(at(-kHalfWidth, -kHalfHeight), at(kHalfWidth, kHalfHeight),
+                         kBorderColor);
+        addChild(border, kBorder);
 
         // 面板自身吞掉落在面板内的点击，否则会被遮罩误判为「点了外部」
         // 而关闭。必须做命中判定：若无条件返回 true，它会抢在遮罩之前
@@ -354,9 +404,9 @@ private:
     }
 
     void buildWidgets() {
-        label(u8"音乐设置", 26, Vec2(0, 88), Color3B(235, 204, 143));
+        label(u8"音乐设置", kTitleFont, Vec2(0, kTitleY), stage::ink::title);
 
-        volumeLabel_ = label("", 18, Vec2(0, 37), Color3B(230, 235, 245));
+        volumeLabel_ = label("", kVolumeFont, Vec2(0, kVolumeY), stage::ink::body);
 
         // 滑条锚点居中，位置直接给控件中心 (0, 0)；
         // 轨道在内容盒内左右对称，所以轨道中心正好落在 x = 0。
@@ -367,29 +417,31 @@ private:
         if (slider_) {
             slider_->setScale(scale_);
             slider_->setPosition(at(0, 0));
-            addChild(slider_, 3);
+            addChild(slider_, kSlider);
         }
 
-        button(u8"- 10%", Vec2(-118, -32), [this] { stepVolume(-kVolumeStep); });
-        button(u8"+ 10%", Vec2( 118, -32), [this] { stepVolume( kVolumeStep); });
-        muteButton_ = button(u8"静音", Vec2(0, -32), [this] { toggleMute(); });
+        const auto stepText = std::to_string(volumePercent(kVolumeStep)) + "%";
+        button("- " + stepText, Vec2(-kStepX, -kRowPitch), [this] { stepVolume(-kVolumeStep); });
+        button("+ " + stepText, Vec2(kStepX, -kRowPitch), [this] { stepVolume(kVolumeStep); });
+        muteButton_ = button(u8"静音", Vec2(0, -kRowPitch), [this] { toggleMute(); });
 
+        const Vec2 previewPosition(0, kPreviewY);
         const auto path = resolveMusicPath();
         if (!path.empty()) {
-            previewButton_ = button(u8"停止音乐", Vec2(0, -64),
+            previewButton_ = button(u8"停止音乐", previewPosition,
                                     [this] { togglePreview(); });
         } else {
-            label(u8"未找到音乐文件 music.mp3", 14, Vec2(0, -64), Color3B(255, 160, 130));
+            label(u8"未找到音乐文件 music.mp3", kWarningFont, previewPosition, stage::ink::warning);
         }
 
         if (path == "music.mp3") {
-            const Color3B credit(185, 198, 216);
-            label("The Path of the Goblin King   /   Kevin MacLeod", 13, Vec2(0, 65), credit);
+            label("The Path of the Goblin King   /   Kevin MacLeod",
+                  kCreditFont, Vec2(0, kCreditY), kCreditColor);
             label("incompetech.com    CC BY 4.0    creativecommons.org/licenses/by/4.0/",
-                  11, Vec2(0, -89), credit);
+                  kLicenseFont, Vec2(0, kLicenseY), kCreditColor);
         }
 
-        button(u8"关闭", Vec2(0, -107), [this] { close(); }, 18);
+        button(u8"关闭", Vec2(0, kCloseY), [this] { close(); });
     }
 
     Label* label(const std::string& text,
@@ -401,7 +453,7 @@ private:
 
         node->setPosition(at(position.x, position.y));
         node->setColor(color);
-        addChild(node, 5);
+        addChild(node, kLabel);
 
         return node;
     }
@@ -409,7 +461,7 @@ private:
     MenuItemLabel* button(const std::string& title,
                           const Vec2& position,
                           const std::function<void()>& callback,
-                          float designFontSize = 18) {
+                          float designFontSize = kButtonFont) {
         auto item = MenuItemLabel::create(
             Label::createWithSystemFont(title, uiFontName(),
                                         scaled(designFontSize)),
@@ -417,7 +469,7 @@ private:
 
         auto menu = Menu::create(item, nullptr);
         menu->setPosition(at(position.x, position.y));
-        addChild(menu, 6);
+        addChild(menu, kMenu);
 
         return item;
     }
@@ -447,7 +499,7 @@ private:
         AudioEngine::setVolume(musicId, volume_);
         saveVolume(volume_);
 
-        if (volume_ > 0.0001f) {
+        if (isAudible(volume_)) {
             lastVolume_ = volume_;
         }
 
@@ -460,11 +512,11 @@ private:
     }
 
     void toggleMute() {
-        if (volume_ > 0.0001f) {
+        if (isAudible(volume_)) {
             lastVolume_ = volume_;
-            setVolume(0.0f, false);
+            setVolume(kMinVolume, false);
         } else {
-            setVolume(lastVolume_ > 0.0001f ? lastVolume_ : kDefaultVolume, false);
+            setVolume(isAudible(lastVolume_) ? lastVolume_ : kDefaultVolume, false);
         }
     }
 
@@ -486,7 +538,7 @@ private:
             return;
         }
 
-        const int percent = static_cast<int>(std::lround(volume_ * 100.0f));
+        const int percent = volumePercent(volume_);
 
         volumeLabel_->setString(
             percent == 0
@@ -496,7 +548,7 @@ private:
 
     void refreshMuteButton() {
         if (muteButton_) {
-            muteButton_->setString(volume_ > 0.0001f ? u8"静音" : u8"恢复音量");
+            muteButton_->setString(isAudible(volume_) ? u8"静音" : u8"恢复音量");
         }
     }
 
@@ -559,5 +611,5 @@ void showMusicSettings() {
     layer->setName("MusicSettingsLayer");
 
     // z 值取大，保证盖在所有界面之上。
-    scene->addChild(layer, 10000);
+    scene->addChild(layer, kOverlayDepth);
 }

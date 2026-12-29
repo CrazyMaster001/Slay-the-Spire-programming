@@ -32,16 +32,26 @@ const Color4B kBackground{12, 18, 30, 255};
 const Color4B kPanel{30, 40, 56, 255};
 const Color4B kPanelActive{52, 68, 94, 255};
 
-const Color3B kTitleColor{235, 204, 143};
 const Color3B kHintColor{164, 178, 200};
 const Color3B kGoodColor{120, 210, 150};
-const Color3B kWarnColor{255, 160, 130};
-const Color3B kPoisonColor{155, 220, 140};
-const Color3B kEnergyColor{130, 216, 242};
 
-// 界面设计尺寸，和单机一致。
-constexpr float kWidth = 1100.0f;
-constexpr float kHeight = 700.0f;
+// 房间号长度与 CoopNet.cpp 中的校验规则一致，仅供输入提示使用。
+constexpr int kRoomCodeDigits = 6;
+constexpr float kAddressRefreshSeconds = 3;  // 等待入房期间定时检查网卡，避免逐帧枚举
+// 原版联机页的背景位于场景底下，菜单在文字上方。浮字再高一层，避免被提示盖住。
+constexpr int kBackdropLayer = -10, kControlLayer = stage::kCaptionLayer + 1;
+constexpr int kFloatLayer = stage::kFeedbackLayer + 1;
+constexpr float kMessageY = 62;   // 房间、选牌等页面共用的底部提示行
+constexpr float kHeaderHeight = 45;
+constexpr float kHeaderY = stage::kHeight - kHeaderHeight;
+constexpr float kLeaveX = stage::kWidth - 60;  // 右上角为离开房间按钮保留半个按钮宽
+constexpr float kDamageY = 555, kStatusY = kDamageY - 40;  // 浮字分行，避开伤害数字
+// 联机战场为左右两名玩家预留相同空间，中央留给敌人。
+constexpr float kPlayerInset = 200;
+constexpr float kActorY = 420;
+constexpr float playerX(int index) {
+    return index == 0 ? kPlayerInset : stage::kWidth - kPlayerInset;
+}
 
 class CoopLayer : public Layer {
 public:
@@ -62,7 +72,7 @@ public:
     void update(float dt) override {
         session_.update();
         if (session_.sessionState() != SessionState::Ready && (refreshIn_ -= dt) <= 0) {
-            refreshIn_ = 3.0f;
+            refreshIn_ = kAddressRefreshSeconds;
             auto addresses = localAddresses();
             if (addresses != addresses_) {
                 addresses_ = std::move(addresses);
@@ -98,7 +108,7 @@ private:
         auto label = Label::createWithSystemFont(value, uiFontName(), size);
         label->setPosition(position);
         label->setColor(color);
-        addChild(label, 3);
+        addChild(label, stage::kCaptionLayer);
         return label;
     }
 
@@ -106,29 +116,18 @@ private:
         auto box = LayerColor::create(color, size.width, size.height);
         box->setAnchorPoint(Vec2::ZERO);
         box->setPosition(position);
-        addChild(box, 1);
+        addChild(box, stage::kPanelLayer);
         return box;
-    }
-
-    // 一条简单的血条：背景 + 按比例填充。
-    void bar(Vec2 position, float width, int value, int maximum, Color4B fill) {
-        panel(position, {width, 8}, {60, 66, 82, 255});
-        const float ratio = maximum > 0
-            ? std::max(0.0f, std::min(1.0f, static_cast<float>(value) / maximum))
-            : 0.0f;
-        if (ratio > 0) {
-            panel(position, {width * ratio, 8}, fill);
-        }
     }
 
     void button(const std::string& caption, Vec2 position,
                 const std::function<void()>& action,
-                float size = 23) {
+                float size = stage::font::button) {
         auto label = Label::createWithSystemFont(caption, uiFontName(), size);
         auto item = MenuItemLabel::create(label, [action](Ref*) { action(); });
         auto menu = Menu::create(item, nullptr);
         menu->setPosition(position);
-        addChild(menu, 4);
+        addChild(menu, kControlLayer);
     }
 
     // ==================== 重绘判定 ====================
@@ -167,10 +166,10 @@ private:
         hint_ = nullptr;
 
         // 背景铺满整个设计区域。
-        auto background = LayerColor::create(kBackground, kWidth, kHeight);
+        auto background = LayerColor::create(kBackground, stage::kWidth, stage::kHeight);
         background->setAnchorPoint(Vec2::ZERO);
         background->setPosition(Vec2::ZERO);
-        addChild(background, -10);
+        addChild(background, kBackdropLayer);
 
         if (session_.sessionState() != SessionState::Ready ||
             (session_.role() == NetRole::Guest && !session_.hasRemoteState())) {
@@ -196,18 +195,18 @@ private:
     void control(Vec2 center, Size size, const std::string& title, Color4B fill,
                  Color3B color, const std::function<void()>& action) {
         panel(center - Vec2(size.width / 2, size.height / 2), size, fill);
-        text(title, 22, center, color);
+        text(title, stage::font::control, center, color);
         auto item = MenuItem::create([action](Ref*) { action(); });
         item->setContentSize(size);
         auto menu = Menu::create(item, nullptr);
         menu->setPosition(center);
-        addChild(menu, 4);
+        addChild(menu, kControlLayer);
     }
 
     void joinEnteredRoom() {
         const bool byCode = validRoomCode(addressText_);
         if (!byCode && !validIPv4(addressText_)) {
-            message_ = "请输入 6 位数字房间号或完整的房主 IPv4 地址";
+            message_ = "请输入 " + std::to_string(kRoomCodeDigits) + " 位数字房间号或完整的房主 IPv4 地址";
             typing_ = true;
             return;
         }
@@ -219,17 +218,29 @@ private:
 
     void renderConnect() {
         const auto phase = session_.sessionState();
+        // 标题距画布上边 68，下面两行分别说明连接条件和本机地址。
+        constexpr int kConnectTitleFont = 44, kRoomCodeFont = 52, kSyncFont = 25;
+        constexpr float kTitleY = stage::kHeight - 68, kSubtitleY = kTitleY - 57;
+        constexpr float kAddressY = kSubtitleY - 57, kNoticeY = 125;
+        constexpr float kSwitchX = stage::kWidth - 224;
+        const Size switchSize(146, 44);  // 给地址右侧的切换按钮预留触摸区域
+        // 待连接和连接中两种面板的顶边对齐，入房后显示居中的单面板。
+        constexpr float kPanelY = 170, kPanelHeight = 290, kPanelTop = kPanelY + kPanelHeight;
+        constexpr float kWaitingWidth = 740, kWaitingBottom = 155;
+        constexpr float kCodeLabelY = kPanelTop - 46, kCodeY = kCodeLabelY - 69;
+        constexpr float kConnectionStatusY = kCodeY - 64, kSyncY = kCodeY - 5, kCancelY = kWaitingBottom + 58;
+        const Size cancelSize(244, 56);
         const Color4B teal{35, 114, 134, 255};
         const Color4B dark{16, 25, 40, 255};
-        text("双人合作", 44, {550, 632}, kTitleColor);
-        text("两台设备需连接同一局域网", 20, {550, 575}, kHintColor);
+        text("双人合作", kConnectTitleFont, {stage::kCenterX, kTitleY}, stage::ink::title);
+        text("两台设备需连接同一局域网", stage::font::body, {stage::kCenterX, kSubtitleY}, kHintColor);
         if (addresses_.empty()) {
-            text("未检测到局域网 IPv4 地址，可在本机双开测试", 21, {550, 518}, kWarnColor);
+            text("未检测到局域网 IPv4 地址，可在本机双开测试", stage::font::emphasis, {stage::kCenterX, kAddressY}, stage::ink::warning);
         } else {
             text("本机 IP   " + addresses_[addressIndex_] + "     端口   " +
-                 std::to_string(kDefaultPort), 22, {550, 518}, kEnergyColor);
+                 std::to_string(kDefaultPort), stage::font::control, {stage::kCenterX, kAddressY}, stage::ink::energy);
             if (addresses_.size() > 1) {
-                control({876, 518}, {146, 44}, "切换地址", kPanel, kEnergyColor, [this] {
+                control({kSwitchX, kAddressY}, switchSize, "切换地址", kPanel, stage::ink::energy, [this] {
                     addressIndex_ = (addressIndex_ + 1) % addresses_.size();
                     lastKey_.clear();
                 });
@@ -237,52 +248,63 @@ private:
         }
 
         if (phase != SessionState::Idle && phase != SessionState::Closed) {
-            panel({180, 155}, {740, 305}, kPanel);
+            panel({stage::kCenterX - kWaitingWidth / 2, kWaitingBottom},
+                  {kWaitingWidth, kPanelTop - kWaitingBottom}, kPanel);
             if (phase == SessionState::Listening) {
                 const auto& code = session_.roomCode();
-                text(code.empty() ? "通过 IP 加入" : "房间号", 23, {550, 414}, kHintColor);
+                text(code.empty() ? "通过 IP 加入" : "房间号", stage::font::button, {stage::kCenterX, kCodeLabelY}, kHintColor);
                 text(code.empty() ? (addresses_.empty() ? "127.0.0.1" : addresses_[addressIndex_])
-                                  : code, 52, {550, 345}, kTitleColor);
-                text(session_.statusText(), 21, {550, 281}, kEnergyColor);
+                                  : code, kRoomCodeFont, {stage::kCenterX, kCodeY}, stage::ink::title);
+                text(session_.statusText(), stage::font::emphasis, {stage::kCenterX, kConnectionStatusY}, stage::ink::energy);
             } else {
                 text(phase == SessionState::Ready ? "正在同步房间信息" : session_.statusText(),
-                     25, {550, 340}, kEnergyColor);
+                     kSyncFont, {stage::kCenterX, kSyncY}, stage::ink::energy);
             }
-            control({550, 213}, {244, 56}, phase == SessionState::Listening ? "关闭房间" : "取消连接",
+            control({stage::kCenterX, kCancelY}, cancelSize, phase == SessionState::Listening ? "关闭房间" : "取消连接",
                     kPanelActive, Color3B::WHITE, [this] { session_.reset(); });
             return;
         }
 
-        panel({92, 170}, {432, 290}, kPanel);
-        panel({576, 170}, {432, 290}, kPanel);
-        text("我是房主", 26, {308, 405}, kTitleColor);
-        text("创建后将 6 位房间号", 21, {308, 338}, kHintColor);
-        text("告诉另一位玩家", 21, {308, 303}, kHintColor);
-        control({308, 232}, {352, 58}, "创建房间", teal, Color3B::WHITE, [this] {
+        // 房主和客人面板以画布中线为轴，中间留出 52 的空隙。
+        constexpr float kPanelWidth = 432, kPanelGap = 52;
+        const Size panelSize(kPanelWidth, kPanelHeight);
+        constexpr float hostX = stage::kCenterX - (kPanelWidth + kPanelGap) / 2;
+        constexpr float guestX = stage::kWidth - hostX;
+        constexpr float kControlWidth = kPanelWidth - 2 * 40;  // 左右内边距
+        // 两栏标题、操作按钮对齐，左栏双行说明与右栏输入框共享中间区域。
+        constexpr float kHeadingY = kPanelTop - 55, kExplainY = kHeadingY - 67;
+        constexpr float kLinePitch = 35, kInputY = kPanelY + 156, kActionY = kPanelY + 62;
+        const Size actionSize(kControlWidth, 58), inputSize(kControlWidth, 60);
+        panel({hostX - kPanelWidth / 2, kPanelY}, panelSize, kPanel);
+        panel({guestX - kPanelWidth / 2, kPanelY}, panelSize, kPanel);
+        text("我是房主", stage::font::section, {hostX, kHeadingY}, stage::ink::title);
+        text("创建后将 " + std::to_string(kRoomCodeDigits) + " 位房间号", stage::font::emphasis, {hostX, kExplainY}, kHintColor);
+        text("告诉另一位玩家", stage::font::emphasis, {hostX, kExplainY - kLinePitch}, kHintColor);
+        control({hostX, kActionY}, actionSize, "创建房间", teal, Color3B::WHITE, [this] {
             typing_ = false;
             message_.clear();
             session_.host(kDefaultPort);
         });
 
-        text("我是客人", 26, {792, 405}, kTitleColor);
+        text("我是客人", stage::font::section, {guestX, kHeadingY}, stage::ink::title);
         const std::string entry = addressText_.empty() && !typing_
-            ? "6 位房间号或房主 IP" : addressText_ + (typing_ ? "|" : "");
-        control({792, 326}, {352, 60}, entry, typing_ ? kPanelActive : dark,
-                typing_ ? kEnergyColor : (addressText_.empty() ? kHintColor : Color3B::WHITE),
+            ? std::to_string(kRoomCodeDigits) + " 位房间号或房主 IP" : addressText_ + (typing_ ? "|" : "");
+        control({guestX, kInputY}, inputSize, entry, typing_ ? kPanelActive : dark,
+                typing_ ? stage::ink::energy : (addressText_.empty() ? kHintColor : Color3B::WHITE),
                 [this] {
                     typing_ = true;
                     message_.clear();
                     if (session_.sessionState() == SessionState::Closed) session_.reset();
                 });
-        control({792, 232}, {352, 58}, "加入房间", teal, Color3B::WHITE,
+        control({guestX, kActionY}, actionSize, "加入房间", teal, Color3B::WHITE,
                 [this] { joinEnteredRoom(); });
 
         const auto warning = message_.empty() && phase == SessionState::Closed
             ? session_.statusText() : message_;
-        if (!warning.empty()) text(warning, 20, {550, 125}, kWarnColor);
+        if (!warning.empty()) text(warning, stage::font::body, {stage::kCenterX, kNoticeY}, stage::ink::warning);
         else text(typing_ ? "输入数字和英文句点，退格删除，回车加入" : "点击输入框，输入房间号或房主 IP",
-                  19, {550, 125}, kHintColor);
-        button("返回主菜单", {550, 62}, [this] {
+                  stage::font::detail, {stage::kCenterX, kNoticeY}, kHintColor);
+        button("返回主菜单", {stage::kCenterX, kMessageY}, [this] {
             Director::getInstance()->replaceScene(HelloWorld::createScene());
         });
     }
@@ -323,7 +345,9 @@ private:
             }
 
             // IPv4 最长 15 个字符（255.255.255.255）。
-            if (input != 0 && addressText_.size() < 15) {
+            // 输入框可填房间号或 IPv4，最长为四段三位数加三个点。
+            constexpr size_t kMaxAddressChars = sizeof("255.255.255.255") - 1;
+            if (input != 0 && addressText_.size() < kMaxAddressChars) {
                 addressText_ += input;
             }
             message_.clear();
@@ -335,41 +359,51 @@ private:
     // ==================== 大厅 ====================
 
     void renderLobby(const CoopState& state) {
-        text("房间大厅", 40, {550, 645}, kTitleColor);
-        text(session_.statusText(), 19, {550, 606}, kHintColor);
+        // 大厅从上到下排列连接状态、两张角色卡、选角按钮和准备区。
+        constexpr int kLobbyTitleFont = 40;
+        constexpr float kTitleY = stage::kHeight - 55, kConnectionY = kTitleY - 39;
+        constexpr float kSlotY = 300, kSlotHeight = 265, kOwnerY = kSlotY + kSlotHeight - 20;
+        constexpr float kPortraitY = kSlotY + static_cast<int>(kSlotHeight / 2);
+        constexpr float kPortraitScale = .5f;  // 缩小战斗立绘，给名字、生命、准备状态留空间
+        constexpr float kNameY = kSlotY + 80, kHealthY = kNameY - 28, kReadyY = kHealthY - 30;
+        constexpr float kChooseY = kSlotY - 15, kButtonsY = 108, kButtonOffset = 170;
+        constexpr float kReadyX = stage::kCenterX - kButtonOffset, kStartX = stage::kCenterX + kButtonOffset;
+        text("房间大厅", kLobbyTitleFont, {stage::kCenterX, kTitleY}, stage::ink::title);
+        text(session_.statusText(), stage::font::detail, {stage::kCenterX, kConnectionY}, kHintColor);
 
         // 两名玩家的信息卡片，左右对称。
         for (int i = 0; i < kPlayers; ++i) {
-            const float centerX = i == 0 ? 300.0f : 800.0f;
+            constexpr float kSlotWidth = 370, kSlotGap = 130;
+            const float centerX = stage::rowX(i, kPlayers, kSlotWidth + kSlotGap);
             const PlayerSlot& slot = state.players[i];
 
-            panel({centerX - 185, 300}, {370, 265}, kPanel);
-            text(i == 0 ? "房主" : "客人", 19, {centerX, 545}, kHintColor);
+            panel({centerX - kSlotWidth / 2, kSlotY}, {kSlotWidth, kSlotHeight}, kPanel);
+            text(i == 0 ? "房主" : "客人", stage::font::detail, {centerX, kOwnerY}, kHintColor);
 
             const bool chosen = slot.role != TowerRole::Legacy;
 
             // 已选角色时在卡片里画出角色立绘，和单机选角界面保持一致。
             if (chosen) {
                 auto holder = Node::create();
-                holder->setPosition({centerX, 432});
-                addChild(holder, 2);
+                holder->setPosition({centerX, kPortraitY});
+                addChild(holder, stage::kPortraitLayer);
                 battle::actor(holder, battle::heroLook(slot.role),
                               battle::Motion::Idle, false);
                 if (auto node = holder->getChildByName("hero")) {
                     node->setPosition(Vec2::ZERO);
-                    node->setScale(0.5f);
+                    node->setScale(kPortraitScale);
                 }
             }
 
             text(chosen ? towerRoleName(slot.role) : "尚未选择角色",
-                 28, {centerX, 380}, chosen ? Color3B::WHITE : kHintColor);
+                 stage::font::cardTitle, {centerX, kNameY}, chosen ? Color3B::WHITE : kHintColor);
 
             if (chosen) {
-                text("生命 " + std::to_string(slot.maxHp), 20,
-                     {centerX, 352}, kHintColor);
+                text("生命 " + std::to_string(slot.maxHp), stage::font::body,
+                     {centerX, kHealthY}, kHintColor);
             }
 
-            text(slot.ready ? "已准备" : "未准备", 21, {centerX, 322},
+            text(slot.ready ? "已准备" : "未准备", stage::font::emphasis, {centerX, kReadyY},
                  slot.ready ? kGoodColor : kHintColor);
         }
 
@@ -379,17 +413,21 @@ private:
         // 还没准备之前可以随时换角色；准备之后锁定，
         // 避免"房主已经点开始，角色却变了"的尴尬。
         if (!mine.ready) {
-            text("选择你的角色", 22, {550, 285}, kHintColor);
+            text("选择你的角色", stage::font::control, {stage::kCenterX, kChooseY}, kHintColor);
 
             const TowerRole options[] = {
                 TowerRole::Guardian, TowerRole::Alchemist, TowerRole::FaultBot
             };
-            for (int i = 0; i < 3; ++i) {
-                const float x = 250.0f + i * 300.0f;
-                panel({x - 130, 205}, {260, 56},
+            constexpr int kOptions = sizeof(options) / sizeof(options[0]);
+            constexpr float kButtonWidth = 260, kButtonHeight = 56, kButtonY = kChooseY - 52;
+            constexpr float kOptionPitch = kButtonWidth + 40;  // 选项之间的留白
+            constexpr float kNotesY = kButtonY - kButtonHeight / 2 - 25;  // 专属机制说明紧跟按钮
+            for (int i = 0; i < kOptions; ++i) {
+                const float x = stage::rowX(i, kOptions, kOptionPitch);
+                panel({x - kButtonWidth / 2, kButtonY - kButtonHeight / 2}, {kButtonWidth, kButtonHeight},
                       mine.role == options[i] ? kPanelActive : kPanel);
-                button(towerRoleName(options[i]), {x, 233},
-                       [this, options, i] { session_.chooseRole(options[i]); }, 21);
+                button(towerRoleName(options[i]), {x, kButtonY},
+                       [this, options, i] { session_.chooseRole(options[i]); }, stage::font::emphasis);
             }
 
             // 每个角色的专属机制简述，方便玩家选择。
@@ -398,31 +436,32 @@ private:
                 "攻击时消耗中毒层数加伤",
                 "格挡足够时消耗格挡加伤"
             };
-            for (int i = 0; i < 3; ++i) {
-                const float x = 250.0f + i * 300.0f;
-                text(notes[i], 16, {x, 180}, kHintColor);
+            static_assert(sizeof(notes) / sizeof(notes[0]) == kOptions, "角色和说明应一一对应");
+            for (int i = 0; i < kOptions; ++i) {
+                const float x = stage::rowX(i, kOptions, kOptionPitch);
+                text(notes[i], stage::font::note, {x, kNotesY}, kHintColor);
             }
         }
 
-        button(mine.ready ? "取消准备" : "准备", {380, 108},
+        button(mine.ready ? "取消准备" : "准备", {kReadyX, kButtonsY},
                [this, mine] { session_.setReady(!mine.ready); });
 
         // 只有房主能开始；客人只能等。
         if (session_.role() == NetRole::Host) {
             button(state.allReady() ? "开始冒险" : "等待双方准备",
-                   {720, 108}, [this] {
+                   {kStartX, kButtonsY}, [this] {
                        if (!session_.startAdventure()) {
                            message_ = session_.statusText();
                        }
                    });
         } else {
-            text("等待房主开始冒险", 20, {720, 108}, kHintColor);
+            text("等待房主开始冒险", stage::font::body, {kStartX, kButtonsY}, kHintColor);
         }
 
-        button("离开房间", {1040, 655}, [this] { session_.close(); }, 18);
+        button("离开房间", {kLeaveX, kHeaderY}, [this] { session_.close(); }, stage::font::hint);
 
         if (!message_.empty()) {
-            text(message_, 18, {550, 62}, kWarnColor);
+            text(message_, stage::font::hint, {stage::kCenterX, kMessageY}, stage::ink::warning);
         }
     }
 
@@ -439,8 +478,8 @@ private:
         );
 
         for (int row = 0; row < Campaign::floors; ++row) {
-            for (int col = 0; col < 3; ++col) {
-                if (row == Campaign::floors - 1 && col != 1) continue;
+            for (int col = 0; col < Campaign::kLaneCount; ++col) {
+                if (row == Campaign::floors - 1 && col != Campaign::kBossLane) continue;
 
                 trail::marker(
                     this,
@@ -452,10 +491,7 @@ private:
 
                 if (state.campaign.available(row, col)) {
                     // 任意一方都可以点，指令会经过房主校验。
-                    trail::hotspot(
-                        this,
-                        trail::landmark(row, col) + Vec2(0, -8),
-                        {118, 106},
+                    trail::routeButton(this, row, col,
                         "coop-route-" + std::to_string(col),
                         [this, col] { session_.enterNode(col); }
                     );
@@ -466,18 +502,20 @@ private:
         // 顶部再补一行两人各自的生命和牌组，单机版只有一个人的数据。
         for (int i = 0; i < kPlayers; ++i) {
             const PlayerSlot& slot = state.players[i];
-            const float x = i == 0 ? 300.0f : 700.0f;
+            // 两行玩家数据分左右两栏，整体略靠左，为右侧前进提示留空间。
+            constexpr float kFirstPlayerX = 300, kPlayerPitch = 400, kStatsY = 92;
+            const float x = kFirstPlayerX + i * kPlayerPitch;
             text(
                 std::string(i == 0 ? "房主 " : "客人 ") +
                 towerRoleName(slot.role) + "  生命 " +
                 std::to_string(slot.hp) + " / " + std::to_string(slot.maxHp) +
                 "  牌组 " + std::to_string(slot.deck.size()) + " 张",
-                18, {x, 92},
-                slot.alive() ? kHintColor : kWarnColor
+                stage::font::hint, {x, kStatsY},
+                slot.alive() ? kHintColor : stage::ink::warning
             );
         }
 
-        button("离开房间", {1040, 655}, [this] { session_.close(); }, 18);
+        button("离开房间", {kLeaveX, kHeaderY}, [this] { session_.close(); }, stage::font::hint);
     }
 
     const char* nodeName(Campaign::Node node) {
@@ -492,14 +530,14 @@ private:
     // ==================== 战斗 ====================
 
     // 把角色立绘画到指定横坐标。
-    // battle::actor 会把节点固定放在 230/865 并命名为 hero/enemy，
+    // battle::actor 默认使用单人站位并命名为 hero/enemy，
     // 这里画完立刻改名并挪位置，避免三个单位互相覆盖。
     void drawActorAt(TowerRole role, battle::Motion motion, float x,
                      bool facingLeft, const std::string& name) {
         battle::actor(this, battle::heroLook(role), motion, facingLeft);
         const char* source = facingLeft ? "enemy" : "hero";
         if (auto node = getChildByName(source)) {
-            node->setPosition({x, 420});
+            node->setPosition({x, kActorY});
             node->setName(name);
         }
     }
@@ -507,7 +545,7 @@ private:
     void drawEnemyAt(const CoopState& state, battle::Motion motion, float x) {
         battle::actor(this, enemyLook(state), motion, false);
         if (auto node = getChildByName("hero")) {
-            node->setPosition({x, 420});
+            node->setPosition({x, kActorY});
             node->setName("coop-enemy");
         }
     }
@@ -521,13 +559,16 @@ private:
     // 生命条：名字 + 当前/上限 + 进度条。
     void meter(float x, const std::string& name, int value, int maximum,
                Color4B color) {
+        constexpr float kBarY = 606, kLabelY = kBarY + 22;  // 名称居于血条上方
         text(name + "   " + std::to_string(value) + " / " +
                  std::to_string(maximum),
-             21, {x, 628});
-        panel({x - 120, 606}, {240, 8}, {54, 60, 76, 255});
+             stage::font::emphasis, {x, kLabelY});
+        constexpr float kMeterWidth = 240;  // 三人横排，血条比单人版略窄
+        const Vec2 left(x - kMeterWidth / 2, kBarY);
+        panel(left, {kMeterWidth, stage::kBarHeight}, stage::ink::barTrack);
         if (value > 0 && maximum > 0) {
-            panel({x - 120, 606},
-                  {240.0f * value / maximum, 8}, color);
+            panel(left,
+                  {kMeterWidth * value / maximum, stage::kBarHeight}, color);
         }
     }
 
@@ -597,20 +638,20 @@ private:
         auto face = battle::cardFace(card, card.energyCost <= actorSlot.energy);
         face->setName("coop-hand-" + std::to_string(index));
         face->setPosition(origin);
-        addChild(face, 4);
+        addChild(face, stage::kCardLayer);
 
         if (!interactive) return;
 
         const bool offensive = card.damage > 0 || card.poison > 0;
         // 攻击和毒牌拖到中间敌人；防御牌拖到自己的立绘。
-        const Rect target = offensive
-            ? Rect(430, 320, 240, 240)
-            : (actorIndex == 0 ? Rect(80, 320, 240, 240)
-                               : Rect(780, 320, 240, 240));
+        // 三个站位各占一块正方形判定区，留出单位之间的空隙。
+        constexpr float kTargetSide = 240, kTargetBottom = 320;
+        const auto target = battle::dropTarget(offensive ? stage::kCenterX : playerX(actorIndex),
+                                                kTargetBottom, kTargetSide, kTargetSide);
 
         auto glow = DrawNode::create();
         glow->setVisible(false);
-        addChild(glow, 5);
+        addChild(glow, stage::kGlowLayer);
 
         auto listen = EventListenerTouchOneByOne::create();
         listen->setSwallowTouches(true);
@@ -633,13 +674,11 @@ private:
             dragStart_ = convertToNodeSpace(touch->getLocation());
             face->stopAllActions();
             face->setPosition(origin);
-            face->setLocalZOrder(7);
-            face->setScale(1.08f);
+            face->setLocalZOrder(stage::kDragLayer);
+            face->setScale(battle::kPickupScale);
 
             glow->setVisible(true);
-            glow->clear();
-            glow->drawRect(target.origin, target.origin + Vec2(240, 240),
-                           battle::tint(0xffcc7c));
+            battle::highlight(glow, target);
             if (hint_) {
                 hint_->setString(
                     (offensive ? "拖到敌人  ·  " : "拖到自己  ·  ") +
@@ -650,48 +689,38 @@ private:
 
         listen->onTouchMoved = [=](Touch* touch, Event*) {
             const Vec2 point = convertToNodeSpace(touch->getLocation());
-            if (point.distance(dragStart_) > 10) movedCard_ = true;
+            if (point.distance(dragStart_) > battle::kTapSlop) movedCard_ = true;
             if (!movedCard_) return;
 
-            face->setPosition(point + Vec2(0, -44));
-            face->setScale(.76f);
+            face->setPosition(point + Vec2(0, battle::kDragOffsetY));
+            face->setScale(battle::kDragScale);
 
             const bool matched = target.containsPoint(point);
-            glow->clear();
-            if (matched) {
-                glow->drawSolidRect(target.origin, target.origin + Vec2(240, 240),
-                                    battle::tint(0x6aface, .14f));
-            }
-            glow->drawRect(target.origin, target.origin + Vec2(240, 240),
-                           battle::tint(matched ? 0x7bffcb : 0xffcc7c));
+            battle::highlight(glow, target, matched);
         };
 
         auto finish = [=](Touch* touch, bool cancel) {
             const Vec2 point = convertToNodeSpace(touch->getLocation());
-            const bool tap = !movedCard_ && point.distance(dragStart_) <= 10;
+            const bool tap = !movedCard_ && point.distance(dragStart_) <= battle::kTapSlop;
 
             glow->setVisible(false);
-            face->setLocalZOrder(4);
+            face->setLocalZOrder(stage::kCardLayer);
             pending_ = false;
 
             if (!cancel && (tap || target.containsPoint(point))) {
                 std::string reason;
                 if (!session_.playCard(index, reason)) {
                     if (hint_) hint_->setString(reason);
-                    face->runAction(Spawn::create(
-                        EaseSineOut::create(MoveTo::create(.15f, origin)),
-                        ScaleTo::create(.15f, 1), nullptr));
+                    battle::returnCard(face, origin);
                 }
                 return;
             }
 
             if (hint_) {
-                hint_->setString(cancel || point.y < 300
+                hint_->setString(cancel || point.y < battle::kCancelHintY
                     ? "已取消出牌" : "目标不对，卡牌已收回");
             }
-            face->runAction(Spawn::create(
-                EaseSineOut::create(MoveTo::create(.15f, origin)),
-                ScaleTo::create(.15f, 1), nullptr));
+            battle::returnCard(face, origin);
         };
 
         listen->onTouchEnded = [finish](Touch* touch, Event*) { finish(touch, false); };
@@ -700,57 +729,68 @@ private:
     }
 
     void renderFight(const CoopState& state) {
+        // 顶栏文字对齐奇数高度的上中点。两侧状态按角色脚下的基线向下排。
+        constexpr float kHeaderTextY = stage::kHeight - static_cast<int>(kHeaderHeight / 2);
+        constexpr float kUnitY = kActorY - 48, kPoisonY = kUnitY - 24;
+        constexpr float kOverloadY = kPoisonY - 18, kRelicsY = 596;
+        // 中间三行依次显示敌方意图、目标和当前行动者。
+        constexpr float kIntentY = kUnitY - 37, kLinePitch = 25;
+        constexpr float kTargetY = kIntentY - kLinePitch, kTurnY = kTargetY - kLinePitch;
+        // 操作区在手牌下方，等待文案比结束回合按钮长，中心向左挪。
+        constexpr float kControlsY = 58, kEnergyX = 170, kFinishX = stage::kWidth - 140;
+        constexpr float kWaitX = kFinishX - 20;
+        const Color4B header(18, 26, 40, 255);
+        const Color3B relicName(190, 190, 150), targetName(230, 170, 150);
         // 战斗背景：两侧光环和石柱，和单机同一套。
         battle::backdrop(this);
 
         // 顶部信息条。
-        panel({0, 655}, {kWidth, 45}, {18, 26, 40, 255});
+        panel({0, kHeaderY}, {stage::kWidth, kHeaderHeight}, header);
         text(
             "第 " + std::to_string(state.round) + " 回合 · 第 " +
             std::to_string(state.campaign.floor + 1) + " 层 · " +
             state.enemyName(),
-            22, {550, 678}, kTitleColor
+            stage::font::control, {stage::kCenterX, kHeaderTextY}, stage::ink::title
         );
 
         // 三名单位的立绘：左房主、中敌人、右客人。
         drawActorAt(state.players[0].role,
                     state.players[0].alive() ? motionP0_ : battle::Motion::Fall,
-                    200.0f, false, "coop-p0");
+                    playerX(0), false, "coop-p0");
         drawActorAt(state.players[1].role,
                     state.players[1].alive() ? motionP1_ : battle::Motion::Fall,
-                    900.0f, true, "coop-p1");
+                    playerX(1), true, "coop-p1");
         drawEnemyAt(state,
                     state.enemy > 0 ? motionEnemy_ : battle::Motion::Fall,
-                    550.0f);
+                    stage::kCenterX);
 
         // 三条生命条。
-        meter(200.0f, towerRoleName(state.players[0].role),
-              state.players[0].hp, state.players[0].maxHp, {96, 203, 181, 255});
-        meter(550.0f, state.enemyName(), state.enemy,
-              state.campaign.enemyHp(), {239, 118, 106, 255});
-        meter(900.0f, towerRoleName(state.players[1].role),
-              state.players[1].hp, state.players[1].maxHp, {96, 203, 181, 255});
+        meter(playerX(0), towerRoleName(state.players[0].role),
+              state.players[0].hp, state.players[0].maxHp, stage::ink::playerHealth);
+        meter(stage::kCenterX, state.enemyName(), state.enemy,
+              state.campaign.enemyHp(), stage::ink::enemyHealth);
+        meter(playerX(1), towerRoleName(state.players[1].role),
+              state.players[1].hp, state.players[1].maxHp, stage::ink::playerHealth);
 
         // 每个单位的格挡 / 能量 / 中毒 / 遗物。
         for (int i = 0; i < kPlayers; ++i) {
             const PlayerSlot& slot = state.players[i];
-            const float x = i == 0 ? 200.0f : 900.0f;
+            const float x = playerX(i);
             text("格挡 " + std::to_string(slot.block) +
                      "   能量 " + std::to_string(slot.energy),
-                 19, {x, 372}, {147, 212, 248});
+                 stage::font::detail, {x, kUnitY}, stage::ink::playerStats);
 
             if (slot.poison > 0) {
-                text("中毒 " + std::to_string(slot.poison), 17,
-                     {x, 348}, kPoisonColor);
+                text("中毒 " + std::to_string(slot.poison), stage::font::compact,
+                     {x, kPoisonY}, stage::ink::poison);
             }
 
             // 故障机器人的过载提示，和单机一致：
             // 告诉玩家现在格挡够不够触发专属机制。
             if (slot.role == TowerRole::FaultBot && slot.alive()) {
-                const bool ready = slot.block >= 5;
-                text(ready ? "过载就绪（-5 格挡，+8 伤害）"
-                           : "满 5 格挡触发过载",
-                     14, {x, 330}, ready ? kGoodColor : kHintColor);
+                const bool ready = slot.block >= spire::FaultBot::cost;
+                text(battle::overloadHint(slot.block),
+                     stage::font::compactHint, {x, kOverloadY}, ready ? kGoodColor : kHintColor);
             }
 
             // 遗物名字直接列在角色下方，替代单机的遗物面板按钮。
@@ -760,20 +800,20 @@ private:
                 relicText += "[" + info.name + "]";
             }
             if (!relicText.empty()) {
-                text(relicText, 13, {x, 596}, {190, 190, 150});
+                text(relicText, stage::font::footnote, {x, kRelicsY}, relicName);
             }
         }
         text("格挡 " + std::to_string(state.enemyBlock) +
                  "   力量 " + std::to_string(state.enemyStrength) +
                  "   毒 " + std::to_string(state.enemyPoison),
-             19, {550, 372}, {236, 194, 163});
+             stage::font::detail, {stage::kCenterX, kUnitY}, stage::ink::enemyStats);
 
         // 敌人意图和攻击目标。
-        text("敌方意图  " + intentText(state), 21, {550, 335},
-             {255, 185, 138});
+        text("敌方意图  " + intentText(state), stage::font::emphasis, {stage::kCenterX, kIntentY},
+             stage::ink::intent);
         text("目标：" + std::string(towerRoleName(
                  state.players[state.intentTarget].role)),
-             17, {550, 310}, {230, 170, 150});
+             stage::font::compact, {stage::kCenterX, kTargetY}, targetName);
 
         // 当前行动者。
         const int actor = state.actor;
@@ -781,27 +821,30 @@ private:
         text(
             std::string("当前行动：") + towerRoleName(state.players[actor].role) +
             (mine ? "（你）" : "（等待对方）"),
-            20, {550, 285}, mine ? kGoodColor : kHintColor
+            stage::font::body, {stage::kCenterX, kTurnY}, mine ? kGoodColor : kHintColor
         );
 
         // 战斗日志：左侧最近 3 条，过宽时自动缩小。
         if (!state.log.empty()) {
-            text("战斗日志", 15, {150, 340}, {110, 124, 146});
-            const int shown = 3;
+            constexpr float kLogWidth = 300, kLogPitch = 24;  // 左侧日志栏
+            constexpr float kLogTitleY = 340;
+            text("战斗日志", stage::font::logTitle, {kLogWidth / 2, kLogTitleY}, stage::ink::logHeading);
+            const int shown = stage::kRecentEvents;
             const int first = std::max(
                 0, static_cast<int>(state.log.size()) - shown);
-            float y = 316.0f;
+
+            float y = kLogTitleY - kLogPitch;
             for (int i = first; i < static_cast<int>(state.log.size()); ++i) {
                 const auto prefix = state.log[i].find(']');
                 auto line = text(
                     prefix == std::string::npos
                         ? state.log[i]
                         : state.log[i].substr(prefix + 1),
-                    16, {150, y}, {179, 194, 211});
-                if (line->getContentSize().width > 300) {
-                    line->setScale(300 / line->getContentSize().width);
+                    stage::font::note, {kLogWidth / 2, y}, stage::ink::logLine);
+                if (line->getContentSize().width > kLogWidth) {
+                    line->setScale(kLogWidth / line->getContentSize().width);
                 }
-                y -= 24.0f;
+                y -= kLogPitch;
             }
         }
 
@@ -809,11 +852,13 @@ private:
         const PlayerSlot& handOwner = state.players[actor];
         const int count = static_cast<int>(handOwner.hand.size());
         if (count > 0) {
-            const float left = 550.0f - (count - 1) * 96.0f;
+            // 联机牌间留 22 个设计单位，手牌略高于单人版。
+            constexpr float kHandPitch = battle::kCardWidth + 22;
+            constexpr float kHandY = 165;
             for (int i = 0; i < count; ++i) {
                 const int cardIndex = handOwner.hand[i];
                 const auto& card = handOwner.loadout().cards[cardIndex];
-                attachCoopCard(i, card, {left + i * 192.0f, 165.0f}, mine, actor);
+                attachCoopCard(i, card, {stage::rowX(i, count, kHandPitch), kHandY}, mine, actor);
             }
         }
 
@@ -823,20 +868,20 @@ private:
                  std::to_string(me.loadout().maxEnergy) +
                  "   抽牌堆 " + std::to_string(me.drawPile.size()) +
                  "   弃牌堆 " + std::to_string(me.discard.size()),
-             18, {170, 58}, kEnergyColor);
+             stage::font::hint, {kEnergyX, kControlsY}, stage::ink::energy);
 
         hint_ = text("攻击和毒牌拖到敌人，防御拖到自己。也可点牌。",
-                     17, {550, 58}, kHintColor);
+                     stage::font::compact, {stage::kCenterX, kControlsY}, kHintColor);
         hint_->setName("battleHint");
 
         if (mine) {
-            button("结束回合  →", {960, 58}, [this] {
+            button("结束回合  →", {kFinishX, kControlsY}, [this] {
                 if (!session_.endTurn()) {
                     if (hint_) hint_->setString("现在还不能结束回合");
                 }
-            }, 22);
+            }, stage::font::control);
         } else {
-            text("等待对方结束回合…", 18, {940, 58}, kHintColor);
+            text("等待对方结束回合…", stage::font::hint, {kWaitX, kControlsY}, kHintColor);
         }
     }
 
@@ -860,7 +905,7 @@ private:
             if (current.enemy < lastView_.enemy) {
                 feedback_.push_back({
                     "-" + std::to_string(lastView_.enemy - current.enemy),
-                    {550, 555}, {255, 150, 130}});
+                    {stage::kCenterX, kDamageY}, stage::ink::damage});
                 motionEnemy_ = battle::Motion::Hurt;
                 if (lastView_.actor == 0) motionP0_ = battle::Motion::Strike;
                 else motionP1_ = battle::Motion::Strike;
@@ -870,17 +915,17 @@ private:
                 feedback_.push_back({
                     "中毒 +" + std::to_string(
                         current.enemyPoison - lastView_.enemyPoison),
-                    {550, 515}, kPoisonColor});
+                    {stage::kCenterX, kStatusY}, stage::ink::poison});
                 motionEnemy_ = battle::Motion::Venom;
             }
 
             for (int i = 0; i < kPlayers; ++i) {
-                const float x = i == 0 ? 200.0f : 900.0f;
+                const float x = playerX(i);
                 if (current.players[i].hp < lastView_.players[i].hp) {
                     feedback_.push_back({
                         "-" + std::to_string(
                             lastView_.players[i].hp - current.players[i].hp),
-                        {x, 555}, {255, 140, 120}});
+                        {x, kDamageY}, stage::ink::hurt});
                     if (i == 0) motionP0_ = battle::Motion::Hurt;
                     else motionP1_ = battle::Motion::Hurt;
                 }
@@ -890,7 +935,7 @@ private:
                 if (gain > 0) {
                     feedback_.push_back({
                         "格挡 +" + std::to_string(gain),
-                        {x, 515}, {120, 210, 255}});
+                        {x, kStatusY}, stage::ink::armor});
                     if (i == 0) motionP0_ = battle::Motion::Guard;
                     else motionP1_ = battle::Motion::Guard;
                 }
@@ -903,12 +948,8 @@ private:
     // 把准备好的浮字播放出来：上飘同时淡出。
     void playFeedback() {
         for (const auto& effect : feedback_) {
-            auto label = text(effect.label, 26, effect.position, effect.color);
-            label->setLocalZOrder(9);
-            label->runAction(Sequence::create(
-                Spawn::create(MoveBy::create(.65f, {0, 45}),
-                              FadeOut::create(.65f), nullptr),
-                RemoveSelf::create(), nullptr));
+            auto label = text(effect.label, stage::font::section, effect.position, effect.color);
+            battle::floatFeedback(label, kFloatLayer);
         }
         feedback_.clear();
     }
@@ -926,7 +967,11 @@ private:
             kCampRestHeal
         );
 
-        text("营火 · 休息", 32, {550, 620}, kTitleColor);
+        // 联机营火在场景上半部展示两人回复预览，下方仍能看到营火。
+        constexpr int kCampTitleFont = 32;
+        constexpr float kTitleY = stage::kHeight - 80, kFirstY = kTitleY - 60, kPlayerPitch = 34;
+        constexpr float kHealHintY = kFirstY - 90, kRestY = kHealHintY - 70;
+        text("营火 · 休息", kCampTitleFont, {stage::kCenterX, kTitleY}, stage::ink::title);
 
         for (int i = 0; i < kPlayers; ++i) {
             const PlayerSlot& slot = state.players[i];
@@ -935,20 +980,20 @@ private:
                 towerRoleName(slot.role) + "  生命 " +
                 std::to_string(slot.hp) + " / " + std::to_string(slot.maxHp) +
                 "  →  +" + std::to_string(kCampRestHeal),
-                21, {550.0f, 560.0f - i * 34.0f}, kHintColor
+                stage::font::emphasis, {stage::kCenterX, kFirstY - i * kPlayerPitch}, kHintColor
             );
         }
 
         text("休息后两人各恢复 " + std::to_string(kCampRestHeal) + " 点生命",
-             18, {550, 470}, kHintColor);
+             stage::font::hint, {stage::kCenterX, kHealHintY}, kHintColor);
 
-        button("休息并继续", {550, 400}, [this] {
+        button("休息并继续", {stage::kCenterX, kRestY}, [this] {
             if (!session_.rest()) {
                 message_ = "现在不能休息";
             }
-        }, 24);
+        }, stage::font::heading);
 
-        button("离开房间", {1040, 655}, [this] { session_.close(); }, 18);
+        button("离开房间", {kLeaveX, kHeaderY}, [this] { session_.close(); }, stage::font::hint);
     }
 
     // ==================== 选牌 ====================
@@ -958,46 +1003,52 @@ private:
         const bool mine = actor == session_.myPlayerIndex();
         const PlayerSlot& slot = state.players[actor];
 
-        text("战斗胜利 · 战后选牌", 38, {550, 630}, kTitleColor);
+        // 联机共用战斗卡面，加入按钮在卡片下沿之外，跳过和等待提示共用底部区域。
+        constexpr int kRewardTitleFont = 38;
+        constexpr float kTitleY = stage::kHeight - 70, kChooserY = kTitleY - 45;
+        constexpr float kCardY = stage::kCenterY - 20;
+        constexpr float kJoinY = kCardY - battle::kCardHeight / 2 - 37;
+        constexpr float kSkipY = kJoinY - 90, kWaitingY = kSkipY + 10;
+        text("战斗胜利 · 战后选牌", kRewardTitleFont, {stage::kCenterX, kTitleY}, stage::ink::title);
         text(
             std::string("正在由 ") + towerRoleName(slot.role) +
             (mine ? "（你）" : "（对方）") + " 选择",
-            23, {550, 585}, mine ? kGoodColor : kHintColor
+            stage::font::button, {stage::kCenterX, kChooserY}, mine ? kGoodColor : kHintColor
         );
 
         const auto& list = state.reward[actor];
         const int count = static_cast<int>(list.size());
-        const float left = 550.0f - (count - 1) * 110.0f;
+        constexpr float kRewardPitch = battle::kCardWidth + 50;  // 给加入牌组按钮留白
 
         for (int i = 0; i < count; ++i) {
             const auto& card = slot.loadout().cards[list[i]];
-            const float x = left + i * 220.0f;
+            const float x = stage::rowX(i, count, kRewardPitch);
 
             auto face = battle::cardFace(card, true);
-            face->setPosition({x, 330});
-            addChild(face, 2);
+            face->setPosition({x, kCardY});
+            addChild(face, stage::kPortraitLayer);
 
             if (mine) {
-                button("加入牌组", {x, 210}, [this, i] {
+                button("加入牌组", {x, kJoinY}, [this, i] {
                     if (!session_.pickReward(i)) {
                         message_ = "现在不能选牌";
                     }
-                }, 20);
+                }, stage::font::body);
             }
         }
 
         if (mine) {
-            button("跳过，不拿牌", {550, 120}, [this] {
+            button("跳过，不拿牌", {stage::kCenterX, kSkipY}, [this] {
                 if (!session_.skipReward()) {
                     message_ = "现在不能跳过";
                 }
-            }, 20);
+            }, stage::font::body);
         } else {
-            text("等待对方选择…", 20, {550, 130}, kHintColor);
+            text("等待对方选择…", stage::font::body, {stage::kCenterX, kWaitingY}, kHintColor);
         }
 
         if (!message_.empty()) {
-            text(message_, 18, {550, 62}, kWarnColor);
+            text(message_, stage::font::hint, {stage::kCenterX, kMessageY}, stage::ink::warning);
         }
     }
 
@@ -1006,17 +1057,21 @@ private:
     void renderResult(const CoopState& state) {
         const bool win = state.campaign.complete;
 
+        // 尖塔在两人结算文字后居中，原稿塔身全宽与高度相同。
+        constexpr float kTowerBase = 90, kTowerHeight = 330, kTowerHalfWidth = kTowerHeight / 2;
+        constexpr float kTitleY = stage::kHeight - 180, kResultY = kTitleY - 60;
+        constexpr float kFirstY = kResultY - 70, kRowPitch = 32, kBackY = 240;
         // 和单机结算是同一套远景：天空、群山和尖塔。
         trail::sky(this, false);
         auto ink = trail::brush(this);
-        trail::spireTower(ink, 550.0f, 90.0f, 330.0f, 165.0f);
+        trail::spireTower(ink, stage::kCenterX, kTowerBase, kTowerHeight, kTowerHalfWidth);
 
-        text(win ? "登顶成功！" : "挑战失败", 46, {550, 520},
-             win ? kTitleColor : kWarnColor);
+        text(win ? "登顶成功！" : "挑战失败", stage::font::banner, {stage::kCenterX, kTitleY},
+             win ? stage::ink::title : stage::ink::warning);
         text(
             "第 " + std::to_string(state.campaign.floor + 1) + " 层 · 胜利 " +
             std::to_string(state.campaign.victories) + " 场",
-            24, {550, 460}, kHintColor
+            stage::font::heading, {stage::kCenterX, kResultY}, kHintColor
         );
 
         for (int i = 0; i < kPlayers; ++i) {
@@ -1026,14 +1081,14 @@ private:
                 towerRoleName(slot.role) + "  生命 " +
                 std::to_string(slot.hp) + " / " + std::to_string(slot.maxHp) +
                 "  牌组 " + std::to_string(slot.deck.size()) + " 张",
-                21, {550.0f, 390.0f - i * 32.0f},
-                slot.alive() ? kHintColor : kWarnColor
+                stage::font::emphasis, {stage::kCenterX, kFirstY - i * kRowPitch},
+                slot.alive() ? kHintColor : stage::ink::warning
             );
         }
 
-        button("返回主菜单", {550, 240}, [this] {
+        button("返回主菜单", {stage::kCenterX, kBackY}, [this] {
             Director::getInstance()->replaceScene(HelloWorld::createScene());
-        }, 24);
+        }, stage::font::heading);
     }
 
     // ==================== 成员 ====================
@@ -1048,7 +1103,7 @@ private:
 
     std::vector<std::string> addresses_;
     std::size_t addressIndex_ = 0;
-    float refreshIn_ = 3.0f;
+    float refreshIn_ = kAddressRefreshSeconds;
     std::string addressText_;
     bool typing_ = false;
 
@@ -1087,17 +1142,7 @@ cocos2d::Scene* createCoopScene() {
     auto layer = CoopLayer::create();
     if (!scene || !layer) return nullptr;
 
-    auto director = cocos2d::Director::getInstance();
-    const auto size = director->getVisibleSize();
-    const auto origin = director->getVisibleOrigin();
-    const float scale = std::min(size.width / kWidth, size.height / kHeight);
-
-    layer->setAnchorPoint(cocos2d::Vec2::ZERO);
-    layer->setIgnoreAnchorPointForPosition(true);
-    layer->setScale(scale);
-    layer->setPosition(origin + cocos2d::Vec2(
-        (size.width - kWidth * scale) / 2,
-        (size.height - kHeight * scale) / 2));
+    stage::fit(layer);
     scene->addChild(layer);
     return scene;
 }

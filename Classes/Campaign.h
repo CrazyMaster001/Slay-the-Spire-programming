@@ -21,11 +21,17 @@ struct Campaign {
     Node current=Combat;
     // 规定地图一共有5层，层下标为0~4。
     static const int floors=5;
+    // 路线按左、中、右三列存档。首领只在最后一层的中列可选。
+    static constexpr int kLaneCount = 3;
+    static constexpr int kBossLane = kLaneCount / 2;
+    // 通关后 floor 等于总层数，界面仍显示最后一层。
+    int displayFloor() const { return std::min(floors - 1, floor) + 1; }
+
     // Fixed layout remains the default for pre-v7 saves and existing callers.
     // false 表示使用旧的固定地图，而非随机生成布局。
     bool generated = false;
     // 五行三列的节点类型数组；{} 进行值初始化。
-    std::array<std::array<Node, 3>, floors> layout{};
+    std::array<std::array<Node, kLaneCount>, floors> layout{};
     // 每层所选的列号，-1 表示该层尚未进入。
     std::array<int, floors> path{{-1, -1, -1, -1, -1}};
 
@@ -44,9 +50,9 @@ struct Campaign {
         // 第3层安排两个战斗和一个休息节点。
         layout[3] = {{Combat, Combat, Rest}};
         // 末层三个格子都标为首领，实际只允许进入中间列。
-        layout[4] = {{Boss, Boss, Boss}};
+        layout[floors - 1] = {{Boss, Boss, Boss}};
         // 仅遍历中间三层，首层和尾层保持不变。
-        for (int row = 1; row < 4; ++row)
+        for (int row = 1; row < floors - 1; ++row)
             // 打乱这一层的三个节点类型，保留各类型数量。
             std::shuffle(layout[row].begin(), layout[row].end(), rng);
     // 结束地图生成。
@@ -54,11 +60,11 @@ struct Campaign {
     // 判断从第 row 层的 from 列能否连到下一层的 to 列。
     bool connected(int row, int from, int to) const {
         // 起始层须存在下一层；起始列必须处于0~2。
-        return row >= 0 && row < floors-1 && from >= 0 && from < 3 &&
+        return row >= 0 && row < floors-1 && from >= 0 && from < kLaneCount &&
             // 目标列有效，且横向移动最多一列。
-            to >= 0 && to < 3 && std::abs(from-to) <= 1 &&
+            to >= 0 && to < kLaneCount && std::abs(from-to) <= 1 &&
             // 若下一层是末层，则目标列必须为1；所有条件同时满足才返回true。
-            (row != floors-2 || to == 1);
+            (row != floors-2 || to == kBossLane);
     // 结束连通性检测。
     }
     // 查询某一地图格子是否被走过。
@@ -76,7 +82,7 @@ struct Campaign {
     // 检查整个地图与路线记录是否自洽，常用于读档校验。
     bool routeValid() const {
         // 拒绝层号、列号超出允许范围的状态。
-        if (floor < 0 || floor > floors || lane < -1 || lane > 2 ||
+        if (floor < 0 || floor > floors || lane < -1 || lane >= kLaneCount ||
             // 已经越过最后一层时不应仍处于活动节点中；非法就提前返回。
             (active && floor == floors)) return false;
         // 随机地图模式才需要检查 layout 的节点类型。
@@ -84,13 +90,13 @@ struct Campaign {
             // 逐层遍历五行。
             for (int r=0; r<floors; ++r)
                 // 逐列检查每层的三个格子。
-                for (int c=0; c<3; ++c) {
+                for (int c=0; c < kLaneCount; ++c) {
                     // 读取此格的节点类型，auto 由编译器推导为 Node。
                     const auto n=layout[r][c];
                     // 节点类型不可越界；前四层不能出现 Boss。
-                    if (n<Combat || n>Boss || (r<4 && n==Boss) ||
+                    if (n<Combat || n>Boss || (r<floors-1 && n==Boss) ||
                         // 末层必须是 Boss、首层必须是 Combat；有一项不符就失败。
-                        (r==4 && n!=Boss) || (r==0 && n!=Combat)) return false;
+                        (r==floors-1 && n!=Boss) || (r==0 && n!=Combat)) return false;
                 // 结束当前格子的检查。
                 }
         // 结束随机地图校验。
@@ -100,7 +106,7 @@ struct Campaign {
         // 依次检查路径数组中的每一层。
         for (int r=0; r<floors; ++r) {
             // 列号只能为-1~2；已进入末层时必须走中间列。
-            if (path[r]<-1 || path[r]>2 || (r==4 && path[r]>-1 && path[r]!=1)) return false;
+            if (path[r]<-1 || path[r]>=kLaneCount || (r==floors-1 && path[r]>-1 && path[r]!=kBossLane)) return false;
             // 未来层不应该已经记有列号。
             if (r>last && path[r]!=-1) return false;
             // 随机地图已到达的层不允许出现路径空缺。
@@ -120,9 +126,9 @@ struct Campaign {
     // 根据层号和列号获取节点类别。
     Node node(int row,int col)const {
         // 随机模式且坐标合法时，直接读取二维布局。
-        if (generated && row>=0 && row<floors && col>=0 && col<3) return layout[row][col];
+        if (generated && row>=0 && row<floors && col>=0 && col<kLaneCount) return layout[row][col];
         // 固定地图的第4层是首领战。
-        if(row==4)return Boss;
+        if(row==floors-1)return Boss;
         // 固定地图的第3层是休息。
         if(row==3)return Rest;
         // 第1层左右两列为休息，中间列继续判断。
@@ -136,9 +142,9 @@ struct Campaign {
     // 判断某个格子此时是否可以进入。
     bool available(int row,int col)const {
         // 不在其他节点中、未通关、生命大于0，且目标就是当前层的有效列。
-        return !active&&!complete&&hp>0&&row==floor&&col>=0&&col<3
+        return !active&&!complete&&hp>0&&row==floor&&col>=0&&col<kLaneCount
             // 首层可任意起步；之后只走邻近列；第4层只允许中列。
-            &&(lane<0||std::abs(lane-col)<=1)&&(row!=4||col==1);
+            &&(lane<0||std::abs(lane-col)<=1)&&(row!=floors-1||col==kBossLane);
     // 结束进入条件判断。
     }
     // 尝试进入当前层的指定列。

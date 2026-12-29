@@ -27,6 +27,7 @@
 //尝试：加入新的目录场景
 #include "MapMenuScene.h"
 #include "MusicSettings.h"
+#include "StageLayout.h"
 #define USE_AUDIO_ENGINE 1
 // #define USE_SIMPLE_AUDIO_ENGINE 1
 
@@ -44,10 +45,13 @@ using namespace CocosDenshion;
 
 USING_NS_CC;
 
-static cocos2d::Size designResolutionSize = cocos2d::Size(480, 320);
-static cocos2d::Size smallResolutionSize = cocos2d::Size(480, 320);
+static cocos2d::Size designResolutionSize = cocos2d::Size(stage::kAppWidth, stage::kAppHeight);
+// 沿用 Cocos 模板的资源档位。小图对应设计画布，中图按 1024×768，
+// 大图宽高均为中图的两倍。这里只影响资源缩放，不改变逻辑坐标。
+static cocos2d::Size smallResolutionSize = designResolutionSize;
 static cocos2d::Size mediumResolutionSize = cocos2d::Size(1024, 768);
-static cocos2d::Size largeResolutionSize = cocos2d::Size(2048, 1536);
+static cocos2d::Size largeResolutionSize = cocos2d::Size(mediumResolutionSize.width * 2,
+                                                         mediumResolutionSize.height * 2);
 
 AppDelegate::AppDelegate()
 {
@@ -68,7 +72,10 @@ AppDelegate::~AppDelegate()
 void AppDelegate::initGLContextAttrs()
 {
     // set OpenGL context attributes: red,green,blue,alpha,depth,stencil,multisamplesCount
-    GLContextAttrs glContextAttrs = {8, 8, 8, 8, 24, 8, 0};
+    // 保留原有帧缓冲格式，每通道 8 位，深度和模板分别占 24、8 位，关闭多重采样。
+    constexpr int kChannelBits = 8, kDepthBits = 24, kStencilBits = 8, kNoMultisampling = 0;
+    GLContextAttrs glContextAttrs = {kChannelBits, kChannelBits, kChannelBits, kChannelBits,
+                                     kDepthBits, kStencilBits, kNoMultisampling};
 
     GLView::setGLContextAttrs(glContextAttrs);
 }
@@ -86,7 +93,8 @@ bool AppDelegate::applicationDidFinishLaunching() {
     auto glview = director->getOpenGLView();
     if(!glview) {
 #if (CC_TARGET_PLATFORM == CC_PLATFORM_WIN32) || (CC_TARGET_PLATFORM == CC_PLATFORM_MAC) || (CC_TARGET_PLATFORM == CC_PLATFORM_LINUX)
-        glview = GLViewImpl::createWithRect("Ember Stage", cocos2d::Rect(0, 0, designResolutionSize.width, designResolutionSize.height), 2.0f, true);
+        constexpr float kWindowZoom = 2.f;  // 桌面窗口初始为设计画布的两倍
+        glview = GLViewImpl::createWithRect("Ember Stage", cocos2d::Rect(0, 0, designResolutionSize.width, designResolutionSize.height), kWindowZoom, true);
 #else
         glview = GLViewImpl::create("MyFirstGame");
 #endif
@@ -97,7 +105,8 @@ bool AppDelegate::applicationDidFinishLaunching() {
     director->setDisplayStats(false);
 
     // set FPS. the default value is 1.0/60 if you don't call this
-    director->setAnimationInterval(1.0f / 60);
+    constexpr float kFramesPerSecond = 60;  // 沿用引擎默认帧率，动画时长仍按秒计算
+    director->setAnimationInterval(1.0f / kFramesPerSecond);
 
     // Set the design resolution
     glview->setDesignResolutionSize(designResolutionSize.width, designResolutionSize.height, ResolutionPolicy::SHOW_ALL);

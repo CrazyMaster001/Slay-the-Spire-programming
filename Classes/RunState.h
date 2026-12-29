@@ -313,10 +313,13 @@ struct RunState {
         intent = next;
     }
 
+    // 单人回合抽牌、手牌容量与存档校验共用同一个上限。
+    static constexpr int kHandLimit = 5;
+
     // 手牌最多 5 张，返回这次实际抽到的张数
     int drawCards(int count) {
         int drawn = 0;
-        while (drawn < count && hand.size() < 5) {
+        while (drawn < count && hand.size() < kHandLimit) {
             // 抽牌堆用完后，将弃牌堆洗回去
             if (drawPile.empty() && !discard.empty()) {
                 drawPile.swap(discard);
@@ -334,7 +337,7 @@ struct RunState {
         if (drawn) {
             logEvent(u8"抽牌 " + std::to_string(drawn) + u8" 张");
         }
-        if (drawn < count && hand.size() < 5) {
+        if (drawn < count && hand.size() < kHandLimit) {
             logEvent(u8"抽牌堆与弃牌堆均为空，停止抽牌");
         }
         return drawn;
@@ -485,9 +488,9 @@ struct RunState {
         if (c.hp < 0 ||
             c.hp > loadout().maxHp ||
             c.floor < 0 ||
-            c.floor > 5 ||
+            c.floor > Campaign::floors ||
             c.lane < -1 ||
-            c.lane > 2 ||
+            c.lane >= Campaign::kLaneCount ||
             c.victories < 0 ||
             c.victories > Campaign::floors ||
             c.current < Campaign::Combat ||
@@ -513,7 +516,7 @@ struct RunState {
         }
 
         // 走完 5 层才算通关，只有战斗和营火界面处于节点中
-        if (c.complete != (c.floor == 5) ||
+        if (c.complete != (c.floor == Campaign::floors) ||
             c.active != (view == Fight || view == Camp)) {
             return false;
         }
@@ -529,7 +532,7 @@ struct RunState {
         // 当前节点要和地图上记录的行列对应
         if (c.active &&
             (c.lane < 0 ||
-             c.floor >= 5 ||
+             c.floor >= Campaign::floors ||
              c.current != c.node(c.floor, c.lane))) {
             return false;
         }
@@ -549,7 +552,7 @@ struct RunState {
                 hp != c.hp ||
                 turn < 1 ||
                 enemy > c.enemyHp() ||
-                hand.size() > 5) {
+                hand.size() > kHandLimit) {
                 return false;
             }
 

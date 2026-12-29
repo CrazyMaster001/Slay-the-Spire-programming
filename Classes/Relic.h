@@ -53,6 +53,9 @@ protected:
 
 class GuardianBadge final : public Relic {
 public:
+    // 每场战斗开始时获得的格挡，结算、日志和选角说明共用。
+    static constexpr int kStartingBlock = 8;
+
     std::unique_ptr<Relic> clone() const override {
         return std::unique_ptr<Relic>(new GuardianBadge(*this));
     }
@@ -74,6 +77,9 @@ public:
 
 class PoisonBottle final : public Relic {
 public:
+    // 毒牌额外施加的中毒层数，结算、日志和选角说明共用。
+    static constexpr int kExtraPoison = 2;
+
     std::unique_ptr<Relic> clone() const override {
         return std::unique_ptr<Relic>(new PoisonBottle(*this));
     }
@@ -118,6 +124,9 @@ public:
 
 class FeedbackCoil final : public Relic {
 public:
+    // 打出格挡牌时追加的格挡，结算、日志和选角说明共用。
+    static constexpr int kExtraBlock = 2;
+
     std::unique_ptr<Relic> clone() const override {
         return std::unique_ptr<Relic>(new FeedbackCoil(*this));
     }
@@ -125,14 +134,14 @@ public:
     RelicId id() const override { return RelicId::FeedbackCoil; }
     std::string name() const override { return u8"回流线圈"; }
     std::string description() const override {
-        return u8"打出带格挡的牌后，额外获得 2 点格挡。";
+        return u8"打出带格挡的牌后，额外获得 " + std::to_string(kExtraBlock) + u8" 点格挡。";
     }
 
     void onCardPlayed(Character& owner, const CardDefinition& card,
                       Combatant*, RelicLog& log) override {
         if (!owner.isAlive() || card.block <= 0) return;
-        owner.gainBlock(2);
-        appendLog(log, u8"额外获得 2 点格挡。");
+        owner.gainBlock(kExtraBlock);
+        appendLog(log, u8"额外获得 " + std::to_string(kExtraBlock) + u8" 点格挡。");
     }
 };
 bool isValidRelicId(RelicId id);
